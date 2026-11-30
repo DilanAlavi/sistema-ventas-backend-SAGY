@@ -4,7 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { BaseUnit, Prisma } from '@prisma/client';
+import { BaseUnit, Prisma, StockUnit } from '@prisma/client';
+import { minToBase } from '../inventory/stock-math';
 import { AuditAction } from '../audit/audit-actions';
 import { AuditService } from '../audit/audit.service';
 import { paginate } from '../common/dto/pagination.dto';
@@ -280,6 +281,8 @@ export class ProductsService {
       include: productInclude,
     });
 
+    if (touchesPackaging) await this.recalculateMinimums(updated);
+
     const before = snapshot(current);
     const after = snapshot(updated);
     const changedBefore: Record<string, Prisma.JsonValue> = {};
@@ -330,6 +333,34 @@ export class ProductsService {
   }
 
   // ───────────────────────────── Utilidades ─────────────────────────────
+
+  /**
+   * Si cambia el empaque, los stocks mínimos definidos en PAQUETE o CAJA se
+   * recalculan; si ese nivel ya no existe, el mínimo pasa a piezas/unidades.
+   */
+  private async recalculateMinimums(product: ProductWithRelations) {
+    const levels = await this.prisma.stockLevel.findMany({
+      where: {
+        productId: product.id,
+        minUnit: { in: [StockUnit.PAQUETE, StockUnit.CAJA] },
+      },
+    });
+    await Promise.all(
+      levels.map((level) => {
+        const base = minToBase(level.minQty!, level.minUnit!, product);
+        return this.prisma.stockLevel.update({
+          where: { id: level.id },
+          data: base.ok
+            ? { minBase: base.value }
+            : {
+                minUnit: StockUnit.PIEZA,
+                minQty: level.minBase,
+                minBase: level.minBase,
+              },
+        });
+      }),
+    );
+  }
 
   /** Reserva N códigos de barras únicos (una sola consulta) */
   async allocateBarcodes(count: number): Promise<string[]> {

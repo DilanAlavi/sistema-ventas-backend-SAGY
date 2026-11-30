@@ -7,6 +7,7 @@ import { CompanyModule } from './company/company.module';
 import { ProductsModule } from './products/products.module';
 import { DashboardController } from './dashboard/dashboard.controller';
 import { HealthController } from './health.controller';
+import { InventoryModule } from './inventory/inventory.module';
 import { LocationsModule } from './locations/locations.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { UsersModule } from './users/users.module';
@@ -22,6 +23,7 @@ import { UsersModule } from './users/users.module';
     CompanyModule,
     CatalogsModule,
     ProductsModule,
+    InventoryModule,
   ],
   controllers: [HealthController, DashboardController],
 })

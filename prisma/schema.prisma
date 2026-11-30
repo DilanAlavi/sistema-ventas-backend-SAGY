@@ -72,7 +72,9 @@ model Location {
   createdAt DateTime     @default(now()) @map("created_at")
   updatedAt DateTime     @updatedAt @map("updated_at")
 
-  users User[]
+  users          User[]
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
 
   @@map("locations")
 }
@@ -104,10 +106,11 @@ model User {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  location        Location      @relation(fields: [locationId], references: [id])
-  createdBy       User?         @relation("UserCreatedBy", fields: [createdById], references: [id])
-  createdUsers    User[]        @relation("UserCreatedBy")
-  createdProducts Product[]     @relation("ProductCreatedBy")
+  location        Location        @relation(fields: [locationId], references: [id])
+  createdBy       User?           @relation("UserCreatedBy", fields: [createdById], references: [id])
+  createdUsers    User[]          @relation("UserCreatedBy")
+  createdProducts Product[]       @relation("ProductCreatedBy")
+  stockMovements  StockMovement[]
   sessions        UserSession[]
   auditLogs       AuditLog[]
 
@@ -225,12 +228,79 @@ model Product {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  brand     Brand    @relation(fields: [brandId], references: [id])
-  category  Category @relation(fields: [categoryId], references: [id])
-  createdBy User?    @relation("ProductCreatedBy", fields: [createdById], references: [id])
+  brand          Brand           @relation(fields: [brandId], references: [id])
+  category       Category        @relation(fields: [categoryId], references: [id])
+  createdBy      User?           @relation("ProductCreatedBy", fields: [createdById], references: [id])
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
 
   @@index([brandId])
   @@index([categoryId])
   @@index([name])
   @@map("products")
+}
+
+// ─────────────────────────────── Inventario ───────────────────────────────
+
+/// Unidad en la que se define el stock mínimo
+enum StockUnit {
+  PIEZA // pieza o unidad (unidad base)
+  PAQUETE
+  CAJA
+}
+
+enum MovementType {
+  INITIAL // carga inicial
+  ENTRY // ingreso de mercadería
+  ADJUSTMENT // ajuste (+/-) con motivo
+}
+
+/// Stock de un producto en una sede. La cantidad se guarda en la unidad base
+/// (piezas/unidades); cajas y paquetes se calculan con el empaque del producto.
+model StockLevel {
+  id         String     @id @default(uuid()) @db.Uuid
+  productId  String     @map("product_id") @db.Uuid
+  locationId String     @map("location_id") @db.Uuid
+  quantity   Int        @default(0)
+  /// Stock mínimo tal como lo definió el usuario (ej: 1 PAQUETE)
+  minQty     Int?       @map("min_qty")
+  minUnit    StockUnit? @map("min_unit")
+  /// Mínimo convertido a la unidad base (ej: 50 piezas) para comparar
+  minBase    Int?       @map("min_base")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  product  Product  @relation(fields: [productId], references: [id])
+  location Location @relation(fields: [locationId], references: [id])
+
+  @@unique([productId, locationId])
+  @@index([locationId])
+  @@map("stock_levels")
+}
+
+/// Kardex: cada cambio de stock queda registrado (nunca se edita a mano)
+model StockMovement {
+  id           String       @id @default(uuid()) @db.Uuid
+  productId    String       @map("product_id") @db.Uuid
+  locationId   String       @map("location_id") @db.Uuid
+  type         MovementType
+  /// Cambio en unidad base: positivo entra, negativo sale
+  quantity     Int
+  balanceAfter Int          @map("balance_after")
+  /// Lo que se registró: cajas, paquetes y piezas
+  boxes        Int          @default(0)
+  packages     Int          @default(0)
+  pieces       Int          @default(0)
+  reason       String?
+  note         String?
+  userId       String?      @map("user_id") @db.Uuid
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  product  Product  @relation(fields: [productId], references: [id])
+  location Location @relation(fields: [locationId], references: [id])
+  user     User?    @relation(fields: [userId], references: [id])
+
+  @@index([productId, locationId, createdAt])
+  @@index([locationId, createdAt])
+  @@index([createdAt])
+  @@map("stock_movements")
 }

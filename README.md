@@ -153,3 +153,32 @@ Todos bajo el prefijo `/api`.
 | POST | `/products/import` | Importar Excel (campo `file`) |
 | GET | `/products/export` | Exportar a Excel |
 | GET / POST / PATCH | `/categories`, `/brands` | Categorías y marcas |
+
+## Módulo de Inventario
+
+- **Stock por producto y por sede** (`stock_levels`), guardado en la unidad base (piezas/unidades).
+  Cajas cerradas, paquetes y sueltas se **calculan** con el empaque del producto
+  (`src/inventory/stock-math.ts`). Ej: CODO (caja 850, paquete 50), 1055 pzas →
+  1 caja cerrada · 21 paquetes (4 fuera de caja) · 5 sueltas.
+- **Movimientos (kardex)** en `stock_movements`: carga inicial, ingreso y ajuste (sumar, restar o
+  conteo físico, con motivo obligatorio). Cada uno guarda cantidad, saldo, usuario y fecha.
+  **Es inmutable** (trigger en la base) y el stock **nunca puede quedar negativo** (CHECK).
+- **Stock mínimo por sede**, definido en piezas/unidades, paquetes o cajas. Si el stock baja de ahí,
+  aparece en **Bajo stock** y en la campanita. Si cambia el empaque, los mínimos se recalculan.
+
+| Acción | Admin | Admin Sucursal | Vendedor / Inventario |
+|---|---|---|---|
+| Ver existencias, bajo stock, movimientos, campanita | Todas las sedes | Su sede | Su sede |
+| Ingresos, ajustes y mínimos | Todas las sedes (incluye almacenes) | Su sede | — |
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/inventory/stock` | Existencias por producto (búsqueda, sede, categoría, marca, con/sin/bajo stock) |
+| GET | `/inventory/products/:id` | Stock del producto en cada sede + últimos movimientos |
+| GET | `/inventory/low-stock` | Bajo stock (más urgente primero) |
+| GET | `/inventory/alerts` | Campanita: total y los más urgentes |
+| GET / POST | `/inventory/movements` | Kardex / registrar ingreso o ajuste |
+| PUT | `/inventory/minimum` | Definir o quitar el stock mínimo |
+| GET | `/inventory/export?view=stock\|low` | Excel de existencias o bajo stock |
+
+El seed crea un stock inicial inventado para todas las sedes (staging).
