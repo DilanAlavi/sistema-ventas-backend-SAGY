@@ -3,8 +3,79 @@
  * Es idempotente: se puede ejecutar varias veces sin duplicar datos.
  *   npm run prisma:seed
  */
-import { CiExtension, LocationType, PrismaClient, Role } from '@prisma/client';
+import {
+  BaseUnit,
+  CiExtension,
+  LocationType,
+  PrismaClient,
+  Role,
+} from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { normalizeKey } from '../src/common/text';
+import { buildInternalEan13 } from '../src/products/barcode';
+import { buildSearchText } from '../src/products/products.service';
+
+/** Categorías generales según los clientes de la empresa */
+const categories = [
+  'ELECTRICIDAD',
+  'PLOMERÍA',
+  'CARPINTERÍA',
+  'FERRETERÍA',
+  'MECÁNICA',
+  'HERRAMIENTAS',
+  'CONSTRUCCIÓN',
+  'PINTURA',
+  'SEGURIDAD INDUSTRIAL',
+  'SUJECIÓN Y FIJACIÓN',
+];
+
+/** Productos de ejemplo con los tres tipos de empaque */
+const products = [
+  {
+    code: 'COD-PVC-12',
+    name: 'CODO PVC 1/2"',
+    alternativeNames: ['CODO MEDIA', 'CODO 1/2 PULGADA'],
+    brand: 'TIGRE',
+    category: 'PLOMERÍA',
+    baseUnit: BaseUnit.PIEZA,
+    unitsPerPackage: 50,
+    packagesPerBox: 17,
+    unitsPerBox: 850,
+  },
+  {
+    code: 'GRA-500',
+    name: 'GRASA MULTIUSO 500G',
+    alternativeNames: ['GRASA AUTOMOTRIZ'],
+    brand: 'SHELL',
+    category: 'MECÁNICA',
+    baseUnit: BaseUnit.UNIDAD,
+    unitsPerPackage: 24,
+    packagesPerBox: null,
+    unitsPerBox: null,
+  },
+  {
+    code: 'BOM-05HP',
+    name: 'BOMBA DE AGUA 0.5 HP',
+    alternativeNames: ['BOMBA PERIFÉRICA'],
+    brand: 'PEDROLLO',
+    category: 'PLOMERÍA',
+    baseUnit: BaseUnit.PIEZA,
+    unitsPerPackage: null,
+    packagesPerBox: null,
+    unitsPerBox: 1,
+  },
+  {
+    code: 'TOM-DOB',
+    name: 'TOMACORRIENTE DOBLE',
+    alternativeNames: ['ENCHUFE DOBLE'],
+    brand: 'BTICINO',
+    category: 'ELECTRICIDAD',
+    baseUnit: BaseUnit.PIEZA,
+    unitsPerPackage: null,
+    packagesPerBox: null,
+    unitsPerBox: null,
+  },
+];
 
 const prisma = new PrismaClient();
 
@@ -139,6 +210,43 @@ async function main() {
     });
   }
   console.log(`  ✔ ${users.length} usuarios (contraseña: ${DEFAULT_PASSWORD})`);
+
+  const categoryIds: Record<string, string> = {};
+  for (const name of categories) {
+    const normalizedName = normalizeKey(name);
+    const saved = await prisma.category.upsert({
+      where: { normalizedName },
+      update: {},
+      create: { name, normalizedName },
+    });
+    categoryIds[name] = saved.id;
+  }
+  console.log(`  ✔ ${categories.length} categorías`);
+
+  let createdProducts = 0;
+  for (const { brand, category, ...p } of products) {
+    const exists = await prisma.product.findUnique({ where: { code: p.code } });
+    if (exists) continue;
+    const brandRow = await prisma.brand.upsert({
+      where: { normalizedName: normalizeKey(brand) },
+      update: {},
+      create: { name: brand, normalizedName: normalizeKey(brand) },
+    });
+    const [{ seq }] = await prisma.$queryRaw<{ seq: bigint }[]>`
+      SELECT nextval('product_barcode_seq') AS seq`;
+    const barcode = buildInternalEan13(seq);
+    await prisma.product.create({
+      data: {
+        ...p,
+        barcode,
+        searchText: buildSearchText({ ...p, barcode }),
+        brandId: brandRow.id,
+        categoryId: categoryIds[category],
+      },
+    });
+    createdProducts++;
+  }
+  console.log(`  ✔ ${createdProducts} productos de ejemplo nuevos`);
 
   console.log('✅ Seed completado');
 }

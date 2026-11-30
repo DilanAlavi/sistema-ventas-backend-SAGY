@@ -80,21 +80,21 @@ model Location {
 // ─────────────────────────────── Usuarios ───────────────────────────────
 
 model User {
-  id             String       @id @default(uuid()) @db.Uuid
-  username       String       @unique
-  passwordHash   String       @map("password_hash")
-  firstName      String       @map("first_name")
-  lastName       String       @map("last_name")
-  secondLastName String?      @map("second_last_name")
-  ciNumber       String       @map("ci_number")
-  ciComplement   String?      @map("ci_complement")
-  ciExtension    CiExtension  @map("ci_extension")
-  email          String       @unique
+  id             String      @id @default(uuid()) @db.Uuid
+  username       String      @unique
+  passwordHash   String      @map("password_hash")
+  firstName      String      @map("first_name")
+  lastName       String      @map("last_name")
+  secondLastName String?     @map("second_last_name")
+  ciNumber       String      @map("ci_number")
+  ciComplement   String?     @map("ci_complement")
+  ciExtension    CiExtension @map("ci_extension")
+  email          String      @unique
   phone          String
   address        String
   role           Role
-  locationId     String       @map("location_id") @db.Uuid
-  isActive       Boolean      @default(true) @map("is_active")
+  locationId     String      @map("location_id") @db.Uuid
+  isActive       Boolean     @default(true) @map("is_active")
 
   failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
   lockedUntil         DateTime? @map("locked_until")
@@ -104,11 +104,12 @@ model User {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  location     Location      @relation(fields: [locationId], references: [id])
-  createdBy    User?         @relation("UserCreatedBy", fields: [createdById], references: [id])
-  createdUsers User[]        @relation("UserCreatedBy")
-  sessions     UserSession[]
-  auditLogs    AuditLog[]
+  location        Location      @relation(fields: [locationId], references: [id])
+  createdBy       User?         @relation("UserCreatedBy", fields: [createdById], references: [id])
+  createdUsers    User[]        @relation("UserCreatedBy")
+  createdProducts Product[]     @relation("ProductCreatedBy")
+  sessions        UserSession[]
+  auditLogs       AuditLog[]
 
   @@unique([ciNumber, ciComplement])
   @@index([locationId])
@@ -159,4 +160,77 @@ model AuditLog {
   @@index([locationId, createdAt])
   @@index([action])
   @@map("audit_logs")
+}
+
+// ─────────────────────────────── Productos ───────────────────────────────
+
+/// Unidad mínima en la que se maneja un producto
+enum BaseUnit {
+  PIEZA
+  UNIDAD
+}
+
+/// Categoría general: ELECTRICIDAD, PLOMERÍA, CARPINTERÍA, ...
+model Category {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String   @unique // siempre en MAYÚSCULAS
+  normalizedName String   @unique @map("normalized_name") // sin acentos, para comparar
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@map("categories")
+}
+
+/// Marca del producto (siempre en MAYÚSCULAS)
+model Brand {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String   @unique
+  normalizedName String   @unique @map("normalized_name")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@map("brands")
+}
+
+/// Producto y cómo viene empaquetado (sin cantidades de stock ni precios).
+///
+/// Empaque (3 niveles: CAJA → PAQUETE → PIEZA/UNIDAD):
+///  - CODO 1/2": unitsPerPackage=50, packagesPerBox=17, unitsPerBox=850
+///  - GRASA:     unitsPerPackage=24 (solo paquete)
+///  - BOMBA:     unitsPerBox=1 (caja directa, sin paquetes)
+///  - Sin empaque: los tres en null (se maneja suelto)
+model Product {
+  id               String   @id @default(uuid()) @db.Uuid
+  code             String   @unique // código de la empresa (MAYÚSCULAS)
+  name             String
+  alternativeNames String[] @default([]) @map("alternative_names")
+  barcode          String   @unique // EAN-13 interno generado por el sistema
+  baseUnit         BaseUnit @default(PIEZA) @map("base_unit")
+  unitsPerPackage  Int?     @map("units_per_package")
+  packagesPerBox   Int?     @map("packages_per_box")
+  unitsPerBox      Int?     @map("units_per_box")
+  /// Texto normalizado (código, nombre, alternativos, código de barras) para el buscador
+  searchText       String   @map("search_text")
+  isActive         Boolean  @default(true) @map("is_active")
+
+  brandId     String   @map("brand_id") @db.Uuid
+  categoryId  String   @map("category_id") @db.Uuid
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  brand     Brand    @relation(fields: [brandId], references: [id])
+  category  Category @relation(fields: [categoryId], references: [id])
+  createdBy User?    @relation("ProductCreatedBy", fields: [createdById], references: [id])
+
+  @@index([brandId])
+  @@index([categoryId])
+  @@index([name])
+  @@map("products")
 }

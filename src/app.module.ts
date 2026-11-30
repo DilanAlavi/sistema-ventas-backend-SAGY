@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
+import { CatalogsModule } from './catalogs/catalogs.module';
 import { CompanyModule } from './company/company.module';
+import { ProductsModule } from './products/products.module';
 import { DashboardController } from './dashboard/dashboard.controller';
 import { HealthController } from './health.controller';
 import { LocationsModule } from './locations/locations.module';
@@ -18,6 +20,8 @@ import { UsersModule } from './users/users.module';
     UsersModule,
     LocationsModule,
     CompanyModule,
+    CatalogsModule,
+    ProductsModule,
   ],
   controllers: [HealthController, DashboardController],
 })

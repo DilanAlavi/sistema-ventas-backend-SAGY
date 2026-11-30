@@ -120,3 +120,36 @@ Todos bajo el prefijo `/api`.
 | GET / PUT | `/company` | Información de la empresa |
 | GET | `/dashboard/summary` | Resumen para el inicio |
 | GET | `/health` | Estado del servicio |
+
+## Módulo de Productos
+
+- **Productos:** código (de la empresa, único), nombre, nombres alternativos, marca, categoría,
+  unidad base (PIEZA/UNIDAD) y empaque. Todo se guarda en **MAYÚSCULAS**.
+- **Código de barras:** EAN-13 interno generado por el sistema (`20` + secuencia + dígito verificador),
+  con una secuencia de PostgreSQL (`product_barcode_seq`) para que nunca se repita.
+- **Empaque (3 niveles):** CAJA → PAQUETE → PIEZA/UNIDAD. Reglas en `src/products/packaging.ts`:
+  - Caja con paquetes: `unitsPerPackage` × `packagesPerBox` = `unitsPerBox` (se calcula solo)
+  - Solo paquete: `unitsPerPackage`
+  - Caja sin paquetes: `unitsPerBox`
+- **Categorías y marcas:** nombres únicos en MAYÚSCULAS; se comparan sin acentos
+  ("plomeria" = "PLOMERÍA"). Las marcas nuevas se crean solas al guardar o importar.
+- **Excel:** plantilla con listas desplegables, importación masiva (las filas con error no se
+  suben y se informan una por una) y exportación con los filtros de la tabla.
+- Los productos, categorías y marcas se **desactivan**, no se borran.
+
+| Acción | Admin | Inventario | Admin Sucursal / Vendedor |
+|---|---|---|---|
+| Ver productos y empaques, exportar | ✅ | ✅ | ✅ |
+| Crear / editar / desactivar / importar | ✅ | ✅ | — |
+| Categorías y marcas | ✅ | ✅ | — |
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET / POST | `/products` | Listar (búsqueda, filtros, paginación) / crear |
+| GET / PATCH | `/products/:id` | Ver / editar |
+| PATCH | `/products/:id/status` | Activar / desactivar |
+| GET | `/products/packaging-summary` | Conteo por tipo de empaque |
+| GET | `/products/import/template` | Descargar plantilla Excel |
+| POST | `/products/import` | Importar Excel (campo `file`) |
+| GET | `/products/export` | Exportar a Excel |
+| GET / POST / PATCH | `/categories`, `/brands` | Categorías y marcas |
