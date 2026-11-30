@@ -79,12 +79,12 @@ Contraseña de todos: `12345678`
 
 | Usuario | Rol | Sede |
 |---|---|---|
-| `admin1` | Administrador | Central A |
-| `adminsucursal1` | Admin Sucursal | Sucursal A |
-| `adminsucursal2` | Admin Sucursal | Sucursal B |
-| `vendedor1` | Vendedor | Sucursal A |
-| `vendedor2` | Vendedor | Sucursal B |
-| `inventario1` | Inventario | Almacén A |
+| `admin1` | Administrador | Central Cancha |
+| `adminsucursal1` | Admin Sucursal | Sucursal Cancha |
+| `vendedor1` | Vendedor | Sucursal Cancha |
+| `inventario1` | Inventario | Almacén Cancha 1 |
+
+Sedes: Central Cancha, Central Barrientos, Sucursal Cancha, Almacén Cancha 1, Almacén Cancha 2 y Almacén Barrientos 1.
 
 ## Despliegue en Render
 

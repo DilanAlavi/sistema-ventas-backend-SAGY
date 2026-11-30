@@ -324,10 +324,10 @@ function initialStock(
 ) {
   // Ejemplos fijos del codo, como en la conversación con la empresa
   const fixed: Record<string, number> = {
-    'COD-PVC-12@SUC-A': 1055,
-    'COD-PVC-12@SUC-B': 500,
-    'COD-PVC-12@CEN-A': 1000,
-    'COD-PVC-12@ALM-A': 0,
+    'COD-PVC-12@SUC-CAN': 1055,
+    'COD-PVC-12@CEN-BAR': 500,
+    'COD-PVC-12@CEN-CAN': 1000,
+    'COD-PVC-12@ALM-CAN1': 0,
   };
   const key = `${p.code}@${location.code}`;
   const r = stableRandom(key);
@@ -365,12 +365,20 @@ const prisma = new PrismaClient();
 const DEFAULT_PASSWORD = '12345678';
 
 const locations = [
-  { code: 'CEN-A', name: 'Central A', type: LocationType.HEADQUARTERS },
-  { code: 'CEN-B', name: 'Central B', type: LocationType.HEADQUARTERS },
-  { code: 'SUC-A', name: 'Sucursal A', type: LocationType.BRANCH },
-  { code: 'SUC-B', name: 'Sucursal B', type: LocationType.BRANCH },
-  { code: 'ALM-A', name: 'Almacén A', type: LocationType.WAREHOUSE },
-  { code: 'ALM-B', name: 'Almacén B', type: LocationType.WAREHOUSE },
+  { code: 'CEN-CAN', name: 'Central Cancha', type: LocationType.HEADQUARTERS },
+  {
+    code: 'CEN-BAR',
+    name: 'Central Barrientos',
+    type: LocationType.HEADQUARTERS,
+  },
+  { code: 'SUC-CAN', name: 'Sucursal Cancha', type: LocationType.BRANCH },
+  { code: 'ALM-CAN1', name: 'Almacén Cancha 1', type: LocationType.WAREHOUSE },
+  { code: 'ALM-CAN2', name: 'Almacén Cancha 2', type: LocationType.WAREHOUSE },
+  {
+    code: 'ALM-BAR1',
+    name: 'Almacén Barrientos 1',
+    type: LocationType.WAREHOUSE,
+  },
 ];
 
 const users = [
@@ -385,7 +393,7 @@ const users = [
     phone: '70000001',
     address: 'Av. Arce #100, La Paz',
     role: Role.ADMIN,
-    locationCode: 'CEN-A',
+    locationCode: 'CEN-CAN',
   },
   {
     username: 'adminsucursal1',
@@ -398,20 +406,7 @@ const users = [
     phone: '70000002',
     address: 'Calle Comercio #200, La Paz',
     role: Role.BRANCH_ADMIN,
-    locationCode: 'SUC-A',
-  },
-  {
-    username: 'adminsucursal2',
-    firstName: 'Jorge',
-    lastName: 'Vargas',
-    secondLastName: null,
-    ciNumber: '1000003',
-    ciExtension: CiExtension.CB,
-    email: 'adminsucursal2@sagy.test',
-    phone: '70000003',
-    address: 'Av. Heroínas #300, Cochabamba',
-    role: Role.BRANCH_ADMIN,
-    locationCode: 'SUC-B',
+    locationCode: 'SUC-CAN',
   },
   {
     username: 'vendedor1',
@@ -424,20 +419,7 @@ const users = [
     phone: '70000004',
     address: 'Zona Sopocachi #400, La Paz',
     role: Role.SELLER,
-    locationCode: 'SUC-A',
-  },
-  {
-    username: 'vendedor2',
-    firstName: 'Luis',
-    lastName: 'Fernández',
-    secondLastName: null,
-    ciNumber: '1000005',
-    ciExtension: CiExtension.CB,
-    email: 'vendedor2@sagy.test',
-    phone: '70000005',
-    address: 'Av. América #500, Cochabamba',
-    role: Role.SELLER,
-    locationCode: 'SUC-B',
+    locationCode: 'SUC-CAN',
   },
   {
     username: 'inventario1',
@@ -450,7 +432,7 @@ const users = [
     phone: '70000006',
     address: 'El Alto, Zona 16 de Julio #600',
     role: Role.INVENTORY,
-    locationCode: 'ALM-A',
+    locationCode: 'ALM-CAN1',
   },
 ];
 
