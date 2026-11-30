@@ -206,3 +206,34 @@ El seed crea un stock inicial inventado para todas las sedes (staging).
 | POST | `/inventory/transfers/:id/receive` | Confirmar recepción (con faltantes) |
 | POST | `/inventory/transfers/:id/reject` | Rechazar (vuelve al origen) |
 | POST | `/inventory/transfers/:id/cancel` | Cancelar (vuelve al origen) |
+
+## Módulo de Precios
+
+Solo el **Admin** edita. Los demás ven los precios de la **zona de su sede**, sin costos.
+
+- **Zonas de precio** (`price_zones`): CANCHA (mercado competitivo) y BARRIENTOS (mercado normal).
+  Cada sede que vende pertenece a una zona; una sede nueva se suma a una zona existente.
+- **Tipos de cliente** (`price_lists`): MENOR 1, MENOR 2, MAYOR 1, MAYOR 2… configurables. Cada uno puede
+  tener un **respaldo**: si no tiene precio propio usa el de otra lista (ej: CARPINTERO → MAYOR 1).
+- **Presentaciones** por producto (`product_presentations`): PIEZA, PAR, JUEGO DE N, MEDIA DOCENA,
+  DOCENA, PAQUETE, CAJA u otra. PAQUETE y CAJA toman sus unidades del empaque. Cada una puede tener **costo**.
+- **Precios** (`prices`): por presentación × zona × tipo de cliente.
+  - *Fijo*: monto escrito.
+  - *Calculado (AUTO)*: proporcional desde otra presentación y **redondeado hacia arriba al Bs entero**
+    (docena 55 → pieza 4.58 → 5; media docena 27.50 → 28).
+  - La **caja cerrada** es su propia presentación: el precio especial solo aplica por cajas completas.
+- **Reglas de venta** del producto: se vende de N en N (ej: solo en pares) y "al mayor solo paquetes/cajas
+  cerrados". Se aplicarán en el módulo de Ventas.
+- **Historial** inmutable de cada cambio de precio o costo (`price_history`).
+- **Excel**: exportar (sirve como plantilla) e importar (número = precio, AUTO = calculado, `-` = quitar,
+  vacío = sin cambio).
+
+Lógica de cálculo: `src/prices/pricing.ts` (la misma en el frontend: `src/lib/pricing.ts`).
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/prices/config` | Zonas, tipos de cliente y sedes que venden |
+| POST / PATCH | `/prices/lists`, `/prices/zones` | Configuración (Admin) |
+| GET | `/prices` | Lista de precios vigentes por zona |
+| GET / PUT | `/prices/products/:id` | Editor de precios de un producto (PUT: Admin) |
+| GET / POST | `/prices/export`, `/prices/import` | Excel de precios (Admin) |

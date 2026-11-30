@@ -8,6 +8,8 @@ import {
   CiExtension,
   LocationType,
   MovementType,
+  PresentationKind,
+  PriceMode,
   Prisma,
   PrismaClient,
   Role,
@@ -290,6 +292,62 @@ const products = [
         null,
         24,
       ],
+      // Productos de ejemplo del módulo de precios
+      [
+        'DIS-CORTE-4',
+        'DISCO DE CORTE METAL 4"',
+        ['DISCO 4', 'DISCO DE CORTE'],
+        'NORTON',
+        'HERRAMIENTAS',
+        'PIEZA',
+        10,
+        40,
+        400,
+      ],
+      [
+        'BIS-4',
+        'BISAGRA 4"',
+        ['BISAGRA CUATRO PULGADAS'],
+        'STANLEY',
+        'CARPINTERÍA',
+        'PIEZA',
+        null,
+        null,
+        12,
+      ],
+      [
+        'TEF-12',
+        'CINTA TEFLÓN 1/2"',
+        ['TEFLÓN', 'CINTA TEFLON'],
+        'TIGRE',
+        'PLOMERÍA',
+        'PIEZA',
+        12,
+        100,
+        1200,
+      ],
+      [
+        'RUE-3',
+        'RUEDA GIRATORIA 3"',
+        ['RODACHINA'],
+        'TRUPER',
+        'FERRETERÍA',
+        'PIEZA',
+        null,
+        null,
+        100,
+      ],
+      [
+        'BRO-2',
+        'BROCHA 2"',
+        ['BROCHA DOS PULGADAS'],
+        'TRUPER',
+        'PINTURA',
+        'PIEZA',
+        null,
+        null,
+        null,
+      ],
     ] as const
   ).map(
     ([code, name, alternativeNames, brand, category, unit, upp, ppb, upb]) => ({
@@ -324,7 +382,6 @@ function initialStock(
 ) {
   // Ejemplos fijos del codo, como en la conversación con la empresa
   const fixed: Record<string, number> = {
-    'COD-PVC-12@SUC-CAN': 1055,
     'COD-PVC-12@CEN-BAR': 500,
     'COD-PVC-12@CEN-CAN': 1000,
     'COD-PVC-12@ALM-CAN1': 0,
@@ -371,7 +428,6 @@ const locations = [
     name: 'Central Barrientos',
     type: LocationType.HEADQUARTERS,
   },
-  { code: 'SUC-CAN', name: 'Sucursal Cancha', type: LocationType.BRANCH },
   { code: 'ALM-CAN1', name: 'Almacén Cancha 1', type: LocationType.WAREHOUSE },
   { code: 'ALM-CAN2', name: 'Almacén Cancha 2', type: LocationType.WAREHOUSE },
   {
@@ -406,7 +462,7 @@ const users = [
     phone: '70000002',
     address: 'Calle Comercio #200, La Paz',
     role: Role.BRANCH_ADMIN,
-    locationCode: 'SUC-CAN',
+    locationCode: 'CEN-BAR',
   },
   {
     username: 'vendedor1',
@@ -419,7 +475,7 @@ const users = [
     phone: '70000004',
     address: 'Zona Sopocachi #400, La Paz',
     role: Role.SELLER,
-    locationCode: 'SUC-CAN',
+    locationCode: 'CEN-BAR',
   },
   {
     username: 'inventario1',
@@ -553,6 +609,243 @@ async function main() {
   console.log(
     `  ✔ ${levels.length} registros de stock inicial (${movements.length} con cantidad)`,
   );
+
+  // ─── Precios: zonas, tipos de cliente y ejemplos reales ───
+  const zoneDefs = [
+    { name: 'CANCHA', locations: ['CEN-CAN'] },
+    { name: 'BARRIENTOS', locations: ['CEN-BAR'] },
+  ];
+  const zoneIds: Record<string, string> = {};
+  for (const z of zoneDefs) {
+    const zone = await prisma.priceZone.upsert({
+      where: { normalizedName: normalizeKey(z.name) },
+      update: {},
+      create: { name: z.name, normalizedName: normalizeKey(z.name) },
+    });
+    zoneIds[z.name] = zone.id;
+    await prisma.location.updateMany({
+      where: { code: { in: z.locations }, priceZoneId: null },
+      data: { priceZoneId: zone.id },
+    });
+  }
+
+  const listDefs = [
+    { name: 'MENOR 1', sortOrder: 1, isWholesale: false, fallback: null },
+    { name: 'MENOR 2', sortOrder: 2, isWholesale: false, fallback: 'MENOR 1' },
+    { name: 'MAYOR 1', sortOrder: 3, isWholesale: true, fallback: null },
+    { name: 'MAYOR 2', sortOrder: 4, isWholesale: true, fallback: 'MAYOR 1' },
+  ];
+  const listIds: Record<string, string> = {};
+  for (const l of listDefs) {
+    const list = await prisma.priceList.upsert({
+      where: { normalizedName: normalizeKey(l.name) },
+      update: {},
+      create: {
+        name: l.name,
+        normalizedName: normalizeKey(l.name),
+        sortOrder: l.sortOrder,
+        isWholesale: l.isWholesale,
+        fallbackListId: l.fallback ? listIds[l.fallback] : null,
+      },
+    });
+    listIds[l.name] = list.id;
+  }
+  console.log(
+    `  ✔ ${zoneDefs.length} zonas y ${listDefs.length} tipos de cliente`,
+  );
+
+  type Cell = number | ['AUTO', string];
+  type PriceDef = {
+    code: string;
+    saleMultiple?: number;
+    wholesaleClosedOnly?: boolean;
+    presentations: {
+      key: string;
+      kind: PresentationKind;
+      name?: string;
+      units?: number;
+      cost?: number;
+    }[];
+    zones: Record<string, Record<string, Record<string, Cell>>>;
+  };
+  const both = (v: Record<string, Record<string, Cell>>) => ({
+    CANCHA: v,
+    BARRIENTOS: v,
+  });
+  const priceDefs: PriceDef[] = [
+    {
+      // Paquete 10 / caja 400. Caja cerrada a 3.15 c/u = 1260. Pieza solo en Barrientos.
+      code: 'DIS-CORTE-4',
+      wholesaleClosedOnly: true,
+      presentations: [
+        { key: 'P', kind: 'PIEZA' },
+        { key: 'PQ', kind: 'PAQUETE' },
+        { key: 'CJ', kind: 'CAJA' },
+      ],
+      zones: {
+        CANCHA: {
+          PQ: { 'MENOR 1': 35, 'MAYOR 1': 32 },
+          CJ: { 'MAYOR 1': 1260 },
+        },
+        BARRIENTOS: {
+          P: { 'MENOR 1': 5, 'MAYOR 1': 5 },
+          PQ: { 'MENOR 1': 35, 'MAYOR 1': 32 },
+          CJ: { 'MAYOR 1': 1260 },
+        },
+      },
+    },
+    {
+      // Caja de 12. En Barrientos se vende por par (10) y la pieza sale del par (5).
+      code: 'BIS-4',
+      presentations: [
+        { key: 'P', kind: 'PIEZA' },
+        { key: 'PR', kind: 'PAR' },
+        { key: 'CJ', kind: 'CAJA' },
+      ],
+      zones: {
+        CANCHA: { CJ: { 'MENOR 1': 60, 'MAYOR 1': 55 } },
+        BARRIENTOS: {
+          PR: { 'MENOR 1': 10, 'MAYOR 1': 10 },
+          P: { 'MENOR 1': ['AUTO', 'PR'], 'MAYOR 1': ['AUTO', 'PR'] },
+          CJ: { 'MENOR 1': 60, 'MAYOR 1': 55 },
+        },
+      },
+    },
+    {
+      // Paquete 12 / caja 100 paquetes. El MENOR cambia por zona (Cancha es más competitivo).
+      code: 'TEF-12',
+      wholesaleClosedOnly: true,
+      presentations: [
+        { key: 'P', kind: 'PIEZA' },
+        { key: 'PQ', kind: 'PAQUETE' },
+        { key: 'CJ', kind: 'CAJA' },
+      ],
+      zones: {
+        CANCHA: {
+          P: { 'MENOR 1': 2 },
+          PQ: { 'MENOR 1': 15, 'MAYOR 1': 13 },
+          CJ: { 'MAYOR 1': 1250, 'MAYOR 2': 1200 },
+        },
+        BARRIENTOS: {
+          P: { 'MENOR 1': 2 },
+          PQ: { 'MENOR 1': 18, 'MAYOR 1': 14 },
+          CJ: { 'MAYOR 1': 1250, 'MAYOR 2': 1200 },
+        },
+      },
+    },
+    {
+      // Juego de 4, siempre en pares. Caja cerrada = 25 juegos a 30 c/juego.
+      code: 'RUE-3',
+      saleMultiple: 2,
+      presentations: [
+        { key: 'PR', kind: 'PAR' },
+        { key: 'JG', kind: 'JUEGO', name: 'JUEGO DE 4', units: 4 },
+        { key: 'CJ', kind: 'CAJA' },
+      ],
+      zones: both({
+        JG: { 'MENOR 1': 40, 'MENOR 2': 35, 'MAYOR 1': 32 },
+        PR: {
+          'MENOR 1': ['AUTO', 'JG'],
+          'MENOR 2': ['AUTO', 'JG'],
+          'MAYOR 1': ['AUTO', 'JG'],
+        },
+        CJ: { 'MAYOR 1': 750 },
+      }),
+    },
+    {
+      // Se compra la docena a 50 y se vende a 55. Media docena y pieza redondeadas arriba.
+      code: 'BRO-2',
+      presentations: [
+        { key: 'P', kind: 'PIEZA' },
+        { key: 'MD', kind: 'MEDIA_DOCENA' },
+        { key: 'DZ', kind: 'DOCENA', cost: 50 },
+      ],
+      zones: both({
+        DZ: { 'MAYOR 1': 55 },
+        MD: { 'MAYOR 1': ['AUTO', 'DZ'] },
+        P: { 'MENOR 1': 7, 'MAYOR 1': ['AUTO', 'DZ'] },
+      }),
+    },
+    {
+      // Paquete de 24 a 150; suelto = 150 / 24 = 6.25 → 7
+      code: 'GRA-500',
+      presentations: [
+        { key: 'P', kind: 'PIEZA' },
+        { key: 'PQ', kind: 'PAQUETE' },
+      ],
+      zones: both({
+        PQ: { 'MENOR 1': 150, 'MAYOR 1': 150 },
+        P: { 'MENOR 1': ['AUTO', 'PQ'], 'MAYOR 1': ['AUTO', 'PQ'] },
+      }),
+    },
+  ];
+
+  const kindLabel: Record<PresentationKind, string> = {
+    PIEZA: 'PIEZA',
+    PAR: 'PAR',
+    DOCENA: 'DOCENA',
+    MEDIA_DOCENA: 'MEDIA DOCENA',
+    PAQUETE: 'PAQUETE',
+    CAJA: 'CAJA',
+    JUEGO: 'JUEGO',
+    OTRO: 'OTRO',
+  };
+  let pricedProducts = 0;
+  for (const def of priceDefs) {
+    const product = await prisma.product.findUnique({
+      where: { code: def.code },
+      include: { presentations: true },
+    });
+    if (!product || product.presentations.length > 0) continue;
+    const presIds: Record<string, string> = {};
+    for (const [i, pr] of def.presentations.entries()) {
+      const created = await prisma.productPresentation.create({
+        data: {
+          productId: product.id,
+          kind: pr.kind,
+          name: pr.name ?? kindLabel[pr.kind],
+          units: pr.units ?? null,
+          costPrice: pr.cost ?? null,
+          sortOrder: i,
+        },
+      });
+      presIds[pr.key] = created.id;
+    }
+    const rows: Prisma.PriceCreateManyInput[] = [];
+    for (const [zone, byPres] of Object.entries(def.zones)) {
+      for (const [presKey, byList] of Object.entries(byPres)) {
+        for (const [list, cell] of Object.entries(byList)) {
+          rows.push(
+            Array.isArray(cell)
+              ? {
+                  presentationId: presIds[presKey],
+                  zoneId: zoneIds[zone],
+                  priceListId: listIds[list],
+                  mode: PriceMode.DERIVED,
+                  sourcePresentationId: presIds[cell[1]],
+                }
+              : {
+                  presentationId: presIds[presKey],
+                  zoneId: zoneIds[zone],
+                  priceListId: listIds[list],
+                  mode: PriceMode.FIXED,
+                  amount: cell,
+                },
+          );
+        }
+      }
+    }
+    await prisma.price.createMany({ data: rows });
+    await prisma.product.update({
+      where: { id: product.id },
+      data: {
+        saleMultiple: def.saleMultiple ?? 1,
+        wholesaleClosedOnly: def.wholesaleClosedOnly ?? false,
+      },
+    });
+    pricedProducts++;
+  }
+  console.log(`  ✔ precios de ejemplo para ${pricedProducts} producto(s)`);
 
   console.log('✅ Seed completado');
 }
