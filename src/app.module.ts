@@ -1,0 +1,24 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuditModule } from './audit/audit.module';
+import { AuthModule } from './auth/auth.module';
+import { CompanyModule } from './company/company.module';
+import { DashboardController } from './dashboard/dashboard.controller';
+import { HealthController } from './health.controller';
+import { LocationsModule } from './locations/locations.module';
+import { PrismaModule } from './prisma/prisma.module';
+import { UsersModule } from './users/users.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),
+    PrismaModule,
+    AuditModule,
+    AuthModule,
+    UsersModule,
+    LocationsModule,
+    CompanyModule,
+  ],
+  controllers: [HealthController, DashboardController],
+})
+export class AppModule {}

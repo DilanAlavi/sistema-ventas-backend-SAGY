@@ -1,0 +1,122 @@
+# SAGY · Backend (API)
+
+API del **Sistema de Ventas e Inventarios**.
+
+- **NestJS 11** + **TypeScript**
+- **Prisma 6** como ORM (schema, migraciones, consultas y seed)
+- **PostgreSQL en Supabase** (no hay base de datos local)
+- Despliegue en **Render**
+
+## Requisitos
+
+- Node.js 20 o superior
+- Acceso al proyecto de Supabase (pide las URLs de conexión al líder del equipo)
+
+## Configuración local
+
+```bash
+npm install                 # instala dependencias y genera Prisma Client
+cp .env.example .env        # luego completa DATABASE_URL, DIRECT_URL y JWT_SECRET
+npm run start:dev           # http://localhost:3000/api
+```
+
+> El archivo `.env` **nunca** se sube a GitHub.
+
+## Scripts
+
+| Comando | Qué hace |
+|---|---|
+| `npm run start:dev` | Levanta la API en modo desarrollo (se recarga sola) |
+| `npm run build` | Genera Prisma Client y compila a `dist/` |
+| `npm start` | Ejecuta la versión compilada (producción) |
+| `npm run lint` / `npm run format` | ESLint y Prettier |
+| `npm run prisma:migrate` | Crea y aplica una migración nueva (desarrollo) |
+| `npm run prisma:deploy` | Aplica migraciones pendientes (producción) |
+| `npm run prisma:seed` | Carga sedes y usuarios de prueba (se puede repetir) |
+| `npm run prisma:studio` | Abre una interfaz visual para ver los datos |
+
+## Estructura
+
+```
+prisma/
+  schema.prisma        Tablas: company, locations, users, user_sessions, audit_logs
+  migrations/          Historial de cambios de la base
+  seed.ts              Datos iniciales
+src/
+  auth/                Login, logout, guard de sesión (JWT + inactividad)
+  users/               Gestión de usuarios
+  locations/           Sedes (centrales, sucursales, almacenes)
+  audit/               Auditoría: sesiones (entrada/salida) y acciones
+  company/             Información de la empresa
+  dashboard/           Resumen de la pantalla de inicio
+  common/              Decoradores, guards, filtros y utilidades compartidas
+```
+
+## Roles y permisos
+
+| Rol | Usuarios | Sedes | Auditoría | Empresa |
+|---|---|---|---|---|
+| `ADMIN` | Todos; crea cualquier rol en cualquier sede | Ver / crear / editar | Todo | Editar |
+| `BRANCH_ADMIN` | Solo su sede; crea Vendedor e Inventario | Ver la suya | Solo su sede | — |
+| `SELLER` / `INVENTORY` | Solo su perfil | — | — | — |
+
+Los permisos se validan **en el backend** (`@Roles()` + reglas en cada servicio), no solo en la interfaz.
+
+## Sesiones y auditoría
+
+- **Login** solo con usuario y contraseña (no hay registro público).
+- 5 intentos fallidos → cuenta bloqueada 15 minutos.
+- La sesión se cierra tras **4 horas sin actividad** o **12 horas** en total.
+- `user_sessions` guarda hora de entrada, última actividad, hora de salida y motivo
+  (`MANUAL`, `INACTIVITY`, `EXPIRED`, `FORCED`).
+- `audit_logs` guarda cada acción con sus datos antes/después, IP y navegador.
+  **Es inmutable**: un trigger en la base impide modificar o borrar registros.
+- Todas las tablas tienen RLS activado, así la Data API pública de Supabase no puede leerlas.
+
+## Usuarios de prueba (seed)
+
+Contraseña de todos: `12345678`
+
+| Usuario | Rol | Sede |
+|---|---|---|
+| `admin1` | Administrador | Central A |
+| `adminsucursal1` | Admin Sucursal | Sucursal A |
+| `adminsucursal2` | Admin Sucursal | Sucursal B |
+| `vendedor1` | Vendedor | Sucursal A |
+| `vendedor2` | Vendedor | Sucursal B |
+| `inventario1` | Inventario | Almacén A |
+
+## Despliegue en Render
+
+1. **New → Web Service** y conecta este repositorio.
+2. Configuración:
+   - **Region:** Virginia (US East), la más cercana a la base de datos en Canadá
+   - **Build Command:** `npm ci --include=dev && npm run build && npm run prisma:deploy`
+     (`--include=dev` es necesario porque Nest CLI y Prisma CLI son dependencias de desarrollo)
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+3. Variables de entorno: las mismas de `.env.example`, con:
+   - `NODE_ENV=production`
+   - `FRONTEND_URL=https://<tu-app>.vercel.app`
+   - un `JWT_SECRET` nuevo y largo
+
+## Endpoints principales
+
+Todos bajo el prefijo `/api`.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| POST | `/auth/login` | Iniciar sesión |
+| POST | `/auth/logout` | Cerrar sesión |
+| GET | `/auth/me` | Usuario actual |
+| GET / POST | `/users` | Listar (búsqueda, filtros, paginación) / crear |
+| GET / PATCH | `/users/:id` | Ver / editar (enviar `password` la resetea) |
+| PATCH | `/users/:id/status` | Activar / desactivar |
+| GET | `/users/:id/activity` | Últimas sesiones y acciones |
+| GET / POST / PATCH | `/locations` | Sedes |
+| GET | `/locations/options` | Sedes para formularios |
+| GET | `/audit/sessions` | Entradas y salidas |
+| GET | `/audit/logs` | Historial de acciones |
+| GET / PUT | `/company` | Información de la empresa |
+| GET | `/dashboard/summary` | Resumen para el inicio |
+| GET | `/health` | Estado del servicio |

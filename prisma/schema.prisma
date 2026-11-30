@@ -1,0 +1,162 @@
+// Sistema de Ventas e Inventarios - SAGY
+// Documentación: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // pooler en modo transacción (puerto 6543) - usado por la app
+  directUrl = env("DIRECT_URL") // pooler en modo sesión (puerto 5432) - usado por las migraciones
+}
+
+// ─────────────────────────────── Enums ───────────────────────────────
+
+enum Role {
+  ADMIN
+  BRANCH_ADMIN
+  SELLER
+  INVENTORY
+}
+
+enum LocationType {
+  HEADQUARTERS // Central
+  BRANCH // Sucursal
+  WAREHOUSE // Almacén
+}
+
+/// Lugar de expedición del carnet de identidad
+enum CiExtension {
+  LP
+  CB
+  SC
+  OR
+  PT
+  CH
+  TJ
+  BE
+  PD
+}
+
+enum SessionEndReason {
+  MANUAL // El usuario cerró sesión
+  INACTIVITY // 4 horas sin actividad
+  EXPIRED // Se venció el token
+  FORCED // Un administrador desactivó al usuario
+}
+
+// ─────────────────────────────── Empresa ───────────────────────────────
+
+/// Datos generales de la empresa (una sola fila, id = 1)
+model Company {
+  id        Int      @id @default(1)
+  name      String
+  address   String?
+  phone     String?
+  logo      String? // imagen en base64 (data URL)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("company")
+}
+
+/// Sedes: Centrales, Sucursales y Almacenes (independientes entre sí)
+model Location {
+  id        String       @id @default(uuid()) @db.Uuid
+  code      String       @unique // ej: CEN-A, SUC-B, ALM-A
+  name      String
+  type      LocationType
+  address   String?
+  phone     String?
+  isActive  Boolean      @default(true) @map("is_active")
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+
+  users User[]
+
+  @@map("locations")
+}
+
+// ─────────────────────────────── Usuarios ───────────────────────────────
+
+model User {
+  id             String       @id @default(uuid()) @db.Uuid
+  username       String       @unique
+  passwordHash   String       @map("password_hash")
+  firstName      String       @map("first_name")
+  lastName       String       @map("last_name")
+  secondLastName String?      @map("second_last_name")
+  ciNumber       String       @map("ci_number")
+  ciComplement   String?      @map("ci_complement")
+  ciExtension    CiExtension  @map("ci_extension")
+  email          String       @unique
+  phone          String
+  address        String
+  role           Role
+  locationId     String       @map("location_id") @db.Uuid
+  isActive       Boolean      @default(true) @map("is_active")
+
+  failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime? @map("locked_until")
+  lastLoginAt         DateTime? @map("last_login_at")
+
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  location     Location      @relation(fields: [locationId], references: [id])
+  createdBy    User?         @relation("UserCreatedBy", fields: [createdById], references: [id])
+  createdUsers User[]        @relation("UserCreatedBy")
+  sessions     UserSession[]
+  auditLogs    AuditLog[]
+
+  @@unique([ciNumber, ciComplement])
+  @@index([locationId])
+  @@index([role])
+  @@map("users")
+}
+
+// ─────────────────────────────── Auditoría ───────────────────────────────
+
+/// Cada inicio de sesión: hora de entrada, última actividad y hora de salida
+model UserSession {
+  id             String            @id @default(uuid()) @db.Uuid
+  userId         String            @map("user_id") @db.Uuid
+  startedAt      DateTime          @default(now()) @map("started_at")
+  lastActivityAt DateTime          @default(now()) @map("last_activity_at")
+  endedAt        DateTime?         @map("ended_at")
+  endReason      SessionEndReason? @map("end_reason")
+  ipAddress      String?           @map("ip_address")
+  userAgent      String?           @map("user_agent")
+
+  user      User       @relation(fields: [userId], references: [id])
+  auditLogs AuditLog[]
+
+  @@index([userId, startedAt])
+  @@index([endedAt])
+  @@map("user_sessions")
+}
+
+/// Historial inmutable de acciones (quién, qué, cuándo, desde dónde)
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid // null si fue un intento con usuario inexistente
+  sessionId  String?  @map("session_id") @db.Uuid
+  action     String // LOGIN, LOGIN_FAILED, LOGOUT, USER_CREATED, USER_UPDATED, ...
+  entity     String? // User, Location, Company, ...
+  entityId   String?  @map("entity_id")
+  locationId String?  @map("location_id") @db.Uuid // sede del usuario al momento de la acción
+  details    Json? // datos antes/después, motivo, etc.
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user    User?        @relation(fields: [userId], references: [id])
+  session UserSession? @relation(fields: [sessionId], references: [id])
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([locationId, createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
