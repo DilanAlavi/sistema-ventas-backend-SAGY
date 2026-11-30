@@ -29,6 +29,7 @@ import {
 } from './dto/inventory.dto';
 import { buildInventoryExcel, type ExportRow } from './inventory-excel';
 import { InventoryService } from './inventory.service';
+import { TransfersService } from './transfers.service';
 
 /**
  * Inventario. Todos los roles pueden consultar (los que no son Admin, solo su sede).
@@ -39,6 +40,7 @@ import { InventoryService } from './inventory.service';
 export class InventoryController {
   constructor(
     private readonly inventory: InventoryService,
+    private readonly transfers: TransfersService,
     private readonly audit: AuditService,
   ) {}
 
@@ -72,8 +74,12 @@ export class InventoryController {
 
   /** Campanita de notificaciones */
   @Get('alerts')
-  alerts(@CurrentUser() user: AuthUser) {
-    return this.inventory.alerts(user);
+  async alerts(@CurrentUser() user: AuthUser) {
+    const [stock, incomingTransfers] = await Promise.all([
+      this.inventory.alerts(user),
+      this.transfers.incomingCount(user),
+    ]);
+    return { ...stock, incomingTransfers };
   }
 
   @Get('movements')

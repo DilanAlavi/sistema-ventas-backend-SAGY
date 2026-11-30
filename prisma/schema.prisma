@@ -75,6 +75,8 @@ model Location {
   users          User[]
   stockLevels    StockLevel[]
   stockMovements StockMovement[]
+  transfersOut   Transfer[]      @relation("TransferOrigin")
+  transfersIn    Transfer[]      @relation("TransferDestination")
 
   @@map("locations")
 }
@@ -111,6 +113,8 @@ model User {
   createdUsers    User[]          @relation("UserCreatedBy")
   createdProducts Product[]       @relation("ProductCreatedBy")
   stockMovements  StockMovement[]
+  transfersSent   Transfer[]      @relation("TransferCreatedBy")
+  transfersClosed Transfer[]      @relation("TransferClosedBy")
   sessions        UserSession[]
   auditLogs       AuditLog[]
 
@@ -233,6 +237,7 @@ model Product {
   createdBy      User?           @relation("ProductCreatedBy", fields: [createdById], references: [id])
   stockLevels    StockLevel[]
   stockMovements StockMovement[]
+  transferItems  TransferItem[]
 
   @@index([brandId])
   @@index([categoryId])
@@ -253,6 +258,9 @@ enum MovementType {
   INITIAL // carga inicial
   ENTRY // ingreso de mercadería
   ADJUSTMENT // ajuste (+/-) con motivo
+  TRANSFER_OUT // salida por envío a otra sede
+  TRANSFER_IN // entrada por envío recibido
+  TRANSFER_RETURN // devolución al origen (envío rechazado o cancelado)
 }
 
 /// Stock de un producto en una sede. La cantidad se guarda en la unidad base
@@ -293,14 +301,74 @@ model StockMovement {
   reason       String?
   note         String?
   userId       String?      @map("user_id") @db.Uuid
+  transferId   String?      @map("transfer_id") @db.Uuid
   createdAt    DateTime     @default(now()) @map("created_at")
 
-  product  Product  @relation(fields: [productId], references: [id])
-  location Location @relation(fields: [locationId], references: [id])
-  user     User?    @relation(fields: [userId], references: [id])
+  product  Product   @relation(fields: [productId], references: [id])
+  location Location  @relation(fields: [locationId], references: [id])
+  user     User?     @relation(fields: [userId], references: [id])
+  transfer Transfer? @relation(fields: [transferId], references: [id])
 
   @@index([productId, locationId, createdAt])
   @@index([locationId, createdAt])
   @@index([createdAt])
   @@map("stock_movements")
+}
+
+// ─────────────────────────────── Envíos entre sedes ───────────────────────────────
+
+enum TransferStatus {
+  IN_TRANSIT // enviado, esperando que el destino confirme
+  RECEIVED // el destino confirmó (con o sin faltantes)
+  REJECTED // el destino lo rechazó: vuelve al origen
+  CANCELLED // el origen lo canceló antes de que llegue: vuelve al origen
+}
+
+/// Envío de mercadería de una sede a otra (ENV-000001)
+model Transfer {
+  id             String         @id @default(uuid()) @db.Uuid
+  number         Int            @unique @default(autoincrement())
+  originId       String         @map("origin_id") @db.Uuid
+  destinationId  String         @map("destination_id") @db.Uuid
+  status         TransferStatus @default(IN_TRANSIT)
+  note           String?
+  /// true si se recibió menos de lo enviado
+  hasDifferences Boolean        @default(false) @map("has_differences")
+  createdById    String         @map("created_by_id") @db.Uuid
+  createdAt      DateTime       @default(now()) @map("created_at")
+  /// Quién y cuándo lo recibió, rechazó o canceló (una sola confirmación)
+  closedById     String?        @map("closed_by_id") @db.Uuid
+  closedAt       DateTime?      @map("closed_at")
+  closeNote      String?        @map("close_note")
+
+  origin      Location        @relation("TransferOrigin", fields: [originId], references: [id])
+  destination Location        @relation("TransferDestination", fields: [destinationId], references: [id])
+  createdBy   User            @relation("TransferCreatedBy", fields: [createdById], references: [id])
+  closedBy    User?           @relation("TransferClosedBy", fields: [closedById], references: [id])
+  items       TransferItem[]
+  movements   StockMovement[]
+
+  @@index([originId, status])
+  @@index([destinationId, status])
+  @@index([createdAt])
+  @@map("transfers")
+}
+
+model TransferItem {
+  id               String    @id @default(uuid()) @db.Uuid
+  transferId       String    @map("transfer_id") @db.Uuid
+  productId        String    @map("product_id") @db.Uuid
+  /// Cantidad enviada en unidad base
+  quantity         Int
+  /// Cómo lo escribió quien envió (ej: 2 CAJAS)
+  unitQty          Int       @map("unit_qty")
+  unit             StockUnit
+  /// Cantidad que realmente llegó (al recibir)
+  receivedQuantity Int?      @map("received_quantity")
+
+  transfer Transfer @relation(fields: [transferId], references: [id])
+  product  Product  @relation(fields: [productId], references: [id])
+
+  @@unique([transferId, productId])
+  @@map("transfer_items")
 }

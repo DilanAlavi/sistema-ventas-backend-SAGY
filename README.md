@@ -182,3 +182,27 @@ Todos bajo el prefijo `/api`.
 | GET | `/inventory/export?view=stock\|low` | Excel de existencias o bajo stock |
 
 El seed crea un stock inicial inventado para todas las sedes (staging).
+
+### Añadir stock y envíos entre sedes
+
+- **Añadir stock** (`POST /inventory/entries`): varios productos a la vez; cada línea en piezas/unidades,
+  paquetes o cajas. Admin en cualquier sede, Admin Sucursal en la suya.
+- **Envíos** (`/inventory/transfers`), numerados `ENV-000001`:
+  1. La sede de origen crea el envío → el stock **sale del origen al enviar** (estado *En camino*).
+  2. La sede de destino lo ve en *Por recibir* y en la campanita.
+  3. Al **recibir** indica cuánto llegó de cada producto: se suma lo recibido y la diferencia queda
+     registrada como **faltante**. Solo se puede confirmar **una vez** (quién y a qué hora queda guardado).
+  4. **Rechazar** (destino, con motivo) o **cancelar** (origen) devuelve todo al stock del origen.
+- Pueden enviar y recibir **todos los roles** en su propia sede; el Admin en cualquiera; el Admin
+  Sucursal además puede **traer de un almacén hacia su sucursal**.
+- Cada paso genera movimientos en el kardex (`TRANSFER_OUT`, `TRANSFER_IN`, `TRANSFER_RETURN`).
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| POST | `/inventory/entries` | Añadir stock (varios productos) |
+| GET | `/inventory/picker` | Buscar productos con su stock en una sede |
+| GET / POST | `/inventory/transfers` | Listar (por recibir / enviados / historial) / crear envío |
+| GET | `/inventory/transfers/:id` | Detalle con ítems enviados y recibidos |
+| POST | `/inventory/transfers/:id/receive` | Confirmar recepción (con faltantes) |
+| POST | `/inventory/transfers/:id/reject` | Rechazar (vuelve al origen) |
+| POST | `/inventory/transfers/:id/cancel` | Cancelar (vuelve al origen) |

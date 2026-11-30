@@ -154,8 +154,21 @@ export class QueryMovementsDto extends PaginationDto {
   locationId?: string;
 
   @IsOptional()
-  @IsIn(['INITIAL', 'ENTRY', 'ADJUSTMENT'])
-  type?: 'INITIAL' | 'ENTRY' | 'ADJUSTMENT';
+  @IsIn([
+    'INITIAL',
+    'ENTRY',
+    'ADJUSTMENT',
+    'TRANSFER_OUT',
+    'TRANSFER_IN',
+    'TRANSFER_RETURN',
+  ])
+  type?:
+    | 'INITIAL'
+    | 'ENTRY'
+    | 'ADJUSTMENT'
+    | 'TRANSFER_OUT'
+    | 'TRANSFER_IN'
+    | 'TRANSFER_RETURN';
 
   @IsOptional()
   @IsISO8601()
