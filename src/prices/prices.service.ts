@@ -268,7 +268,7 @@ export class PricesService {
   }
 
   /** Tabla de precios vigentes de una zona (todas las presentaciones × tipos de cliente) */
-  private effectiveTable(
+  effectiveTable(
     product: { unitsPerPackage: number | null; unitsPerBox: number | null },
     presentations: DbPresentation[],
     rows: DbPrice[],

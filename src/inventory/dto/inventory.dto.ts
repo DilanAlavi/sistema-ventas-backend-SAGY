@@ -1,4 +1,4 @@
-import { StockUnit } from '@prisma/client';
+import { MovementType, StockUnit } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsIn,
@@ -154,21 +154,8 @@ export class QueryMovementsDto extends PaginationDto {
   locationId?: string;
 
   @IsOptional()
-  @IsIn([
-    'INITIAL',
-    'ENTRY',
-    'ADJUSTMENT',
-    'TRANSFER_OUT',
-    'TRANSFER_IN',
-    'TRANSFER_RETURN',
-  ])
-  type?:
-    | 'INITIAL'
-    | 'ENTRY'
-    | 'ADJUSTMENT'
-    | 'TRANSFER_OUT'
-    | 'TRANSFER_IN'
-    | 'TRANSFER_RETURN';
+  @IsIn(Object.values(MovementType))
+  type?: MovementType;
 
   @IsOptional()
   @IsISO8601()

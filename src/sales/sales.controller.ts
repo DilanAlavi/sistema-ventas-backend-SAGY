@@ -1,0 +1,150 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Res,
+  StreamableFile,
+} from '@nestjs/common';
+import { Role } from '@prisma/client';
+import type { Response } from 'express';
+import {
+  CurrentUser,
+  ReqContext,
+} from '../common/decorators/current-user.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
+import type { AuthUser, RequestContext } from '../common/types/auth-user';
+import { PrismaService } from '../prisma/prisma.service';
+import { CustomersService } from './customers.service';
+import {
+  CancelSaleDto,
+  CatalogQueryDto,
+  CreateCustomerDto,
+  CreateSaleDto,
+  QueryCustomersDto,
+  QuerySalesDto,
+  UpdateCustomerDto,
+} from './dto/sales.dto';
+import { buildSalePdf } from './sale-pdf';
+import { SalesService, saleNumber } from './sales.service';
+
+/** Quienes venden */
+const SELLERS = [Role.ADMIN, Role.BRANCH_ADMIN, Role.SELLER];
+
+@Controller('customers')
+export class CustomersController {
+  constructor(private readonly customers: CustomersService) {}
+
+  /** Por ahora todos pueden ver y crear clientes */
+  @Get()
+  findAll(@Query() q: QueryCustomersDto) {
+    return this.customers.findAll(q);
+  }
+
+  @Post()
+  create(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateCustomerDto,
+    @ReqContext() ctx: RequestContext,
+  ) {
+    return this.customers.create(user, dto, ctx);
+  }
+
+  @Patch(':id')
+  update(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateCustomerDto,
+    @ReqContext() ctx: RequestContext,
+  ) {
+    return this.customers.update(user, id, dto, ctx);
+  }
+}
+
+@Controller('sales')
+@Roles(...SELLERS)
+export class SalesController {
+  constructor(
+    private readonly sales: SalesService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  @Get('locations')
+  locations(@CurrentUser() user: AuthUser) {
+    return this.sales.sellingLocations(user);
+  }
+
+  /** Buscador de productos de la caja (con precios de todos los tipos de cliente) */
+  @Get('catalog')
+  catalog(@CurrentUser() user: AuthUser, @Query() q: CatalogQueryDto) {
+    return this.sales.catalog(user, q);
+  }
+
+  @Get('default-list')
+  async defaultList() {
+    const list = await this.sales.defaultList();
+    return { id: list.id, name: list.name };
+  }
+
+  @Post()
+  create(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateSaleDto,
+    @ReqContext() ctx: RequestContext,
+  ) {
+    return this.sales.create(user, dto, ctx);
+  }
+
+  @Get()
+  findAll(@CurrentUser() user: AuthUser, @Query() q: QuerySalesDto) {
+    return this.sales.findAll(user, q);
+  }
+
+  @Get(':id')
+  findOne(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.sales.findOne(user, id);
+  }
+
+  /** Nota de venta en PDF */
+  @Get(':id/pdf')
+  async pdf(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const [sale, company] = await Promise.all([
+      this.sales.findOne(user, id),
+      this.prisma.company.findUnique({ where: { id: 1 } }),
+    ]);
+    const buffer = await buildSalePdf(sale, {
+      name: company?.name ?? 'SAGY',
+      address: company?.address ?? null,
+      phone: company?.phone ?? null,
+      logo: company?.logo ?? null,
+    });
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="nota-${saleNumber(sale.number)}.pdf"`,
+      'Access-Control-Expose-Headers': 'Content-Disposition',
+    });
+    return new StreamableFile(buffer);
+  }
+
+  @Post(':id/cancel')
+  @Roles(Role.ADMIN, Role.BRANCH_ADMIN)
+  cancel(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelSaleDto,
+    @ReqContext() ctx: RequestContext,
+  ) {
+    return this.sales.cancel(user, id, dto, ctx);
+  }
+}

@@ -79,6 +79,7 @@ model Location {
   stockLevels    StockLevel[]
   stockMovements StockMovement[]
   transfersOut   Transfer[]      @relation("TransferOrigin")
+  sales          Sale[]
   transfersIn    Transfer[]      @relation("TransferDestination")
 
   @@map("locations")
@@ -111,16 +112,19 @@ model User {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  location        Location        @relation(fields: [locationId], references: [id])
-  createdBy       User?           @relation("UserCreatedBy", fields: [createdById], references: [id])
-  createdUsers    User[]          @relation("UserCreatedBy")
-  createdProducts Product[]       @relation("ProductCreatedBy")
-  stockMovements  StockMovement[]
-  transfersSent   Transfer[]      @relation("TransferCreatedBy")
-  transfersClosed Transfer[]      @relation("TransferClosedBy")
-  priceChanges    PriceHistory[]
-  sessions        UserSession[]
-  auditLogs       AuditLog[]
+  location         Location        @relation(fields: [locationId], references: [id])
+  createdBy        User?           @relation("UserCreatedBy", fields: [createdById], references: [id])
+  createdUsers     User[]          @relation("UserCreatedBy")
+  createdProducts  Product[]       @relation("ProductCreatedBy")
+  stockMovements   StockMovement[]
+  transfersSent    Transfer[]      @relation("TransferCreatedBy")
+  transfersClosed  Transfer[]      @relation("TransferClosedBy")
+  priceChanges     PriceHistory[]
+  salesMade        Sale[]          @relation("SaleSeller")
+  salesCancelled   Sale[]          @relation("SaleCancelledBy")
+  customersCreated Customer[]
+  sessions         UserSession[]
+  auditLogs        AuditLog[]
 
   @@unique([ciNumber, ciComplement])
   @@index([locationId])
@@ -248,6 +252,7 @@ model Product {
   stockMovements StockMovement[]
   transferItems  TransferItem[]
   presentations  ProductPresentation[]
+  saleItems      SaleItem[]
   priceHistory   PriceHistory[]
 
   @@index([brandId])
@@ -272,6 +277,8 @@ enum MovementType {
   TRANSFER_OUT // salida por envío a otra sede
   TRANSFER_IN // entrada por envío recibido
   TRANSFER_RETURN // devolución al origen (envío rechazado o cancelado)
+  SALE // salida por venta
+  SALE_CANCEL // devolución por venta anulada
 }
 
 /// Stock de un producto en una sede. La cantidad se guarda en la unidad base
@@ -313,12 +320,14 @@ model StockMovement {
   note         String?
   userId       String?      @map("user_id") @db.Uuid
   transferId   String?      @map("transfer_id") @db.Uuid
+  saleId       String?      @map("sale_id") @db.Uuid
   createdAt    DateTime     @default(now()) @map("created_at")
 
   product  Product   @relation(fields: [productId], references: [id])
   location Location  @relation(fields: [locationId], references: [id])
   user     User?     @relation(fields: [userId], references: [id])
   transfer Transfer? @relation(fields: [transferId], references: [id])
+  sale     Sale?     @relation(fields: [saleId], references: [id])
 
   @@index([productId, locationId, createdAt])
   @@index([locationId, createdAt])
@@ -416,6 +425,7 @@ model PriceList {
   updatedAt      DateTime @updatedAt @map("updated_at")
 
   fallback   PriceList?  @relation("PriceListFallback", fields: [fallbackListId], references: [id])
+  customers  Customer[]
   dependents PriceList[] @relation("PriceListFallback")
   prices     Price[]
 
@@ -501,4 +511,104 @@ model PriceHistory {
 
   @@index([productId, createdAt])
   @@map("price_history")
+}
+
+// ─────────────────────────────── Ventas ───────────────────────────────
+
+/// Cliente. Su tipo (lista de precios) define qué precio paga.
+model Customer {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String // MAYÚSCULAS
+  documentNumber String?  @unique @map("document_number") // CI o NIT
+  phone          String?
+  priceListId    String   @map("price_list_id") @db.Uuid
+  searchText     String   @map("search_text")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdById    String?  @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  priceList PriceList @relation(fields: [priceListId], references: [id])
+  createdBy User?     @relation(fields: [createdById], references: [id])
+  sales     Sale[]
+
+  @@index([name])
+  @@map("customers")
+}
+
+enum SaleStatus {
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH // efectivo
+  QR // (más adelante)
+}
+
+/// Venta (VTA-000001). Guarda una "foto" de los datos al momento de vender.
+model Sale {
+  id               String        @id @default(uuid()) @db.Uuid
+  number           Int           @unique @default(autoincrement())
+  locationId       String        @map("location_id") @db.Uuid
+  zoneName         String        @map("zone_name")
+  customerId       String?       @map("customer_id") @db.Uuid
+  customerName     String        @map("customer_name")
+  customerDocument String?       @map("customer_document")
+  priceListName    String        @map("price_list_name")
+  sellerId         String        @map("seller_id") @db.Uuid
+  total            Decimal       @db.Decimal(12, 2)
+  paid             Decimal       @db.Decimal(12, 2)
+  change           Decimal       @db.Decimal(12, 2)
+  paymentMethod    PaymentMethod @default(CASH) @map("payment_method")
+  status           SaleStatus    @default(COMPLETED)
+  /// true si al vender se descontó stock (configuración)
+  stockDeducted    Boolean       @default(false) @map("stock_deducted")
+  cancelledById    String?       @map("cancelled_by_id") @db.Uuid
+  cancelledAt      DateTime?     @map("cancelled_at")
+  cancelReason     String?       @map("cancel_reason")
+  createdAt        DateTime      @default(now()) @map("created_at")
+
+  location    Location        @relation(fields: [locationId], references: [id])
+  customer    Customer?       @relation(fields: [customerId], references: [id])
+  seller      User            @relation("SaleSeller", fields: [sellerId], references: [id])
+  cancelledBy User?           @relation("SaleCancelledBy", fields: [cancelledById], references: [id])
+  items       SaleItem[]
+  movements   StockMovement[]
+
+  @@index([locationId, createdAt])
+  @@index([sellerId, createdAt])
+  @@index([createdAt])
+  @@map("sales")
+}
+
+model SaleItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  saleId           String  @map("sale_id") @db.Uuid
+  productId        String  @map("product_id") @db.Uuid
+  productCode      String  @map("product_code")
+  productName      String  @map("product_name")
+  presentationId   String? @map("presentation_id") @db.Uuid
+  presentationName String  @map("presentation_name")
+  /// Unidades base por presentación (ej: PAQUETE = 10)
+  units            Int
+  /// Cantidad de presentaciones vendidas (ej: 3 paquetes)
+  quantity         Int
+  unitPrice        Decimal @map("unit_price") @db.Decimal(12, 2)
+  subtotal         Decimal @db.Decimal(12, 2)
+
+  sale    Sale    @relation(fields: [saleId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@index([saleId])
+  @@map("sale_items")
+}
+
+/// Configuración general (clave → valor)
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("app_settings")
 }

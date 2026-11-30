@@ -8,5 +8,6 @@ import { PricesService } from './prices.service';
   imports: [ProductsModule],
   controllers: [PricesController],
   providers: [PricesService, PricesExcelService],
+  exports: [PricesService],
 })
 export class PricesModule {}

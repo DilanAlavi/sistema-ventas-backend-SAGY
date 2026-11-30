@@ -237,3 +237,20 @@ Lógica de cálculo: `src/prices/pricing.ts` (la misma en el frontend: `src/lib/
 | GET | `/prices` | Lista de precios vigentes por zona |
 | GET / PUT | `/prices/products/:id` | Editor de precios de un producto (PUT: Admin) |
 | GET / POST | `/prices/export`, `/prices/import` | Excel de precios (Admin) |
+
+## Módulo de Ventas
+
+- **Clientes** (`/customers`): nombre, CI/NIT, celular y **tipo de cliente** (lista de precios).
+  Por ahora todos los usuarios pueden crearlos y editarlos; solo el Admin los desactiva.
+- **Nueva venta** (`POST /sales`): sin cliente → **CLIENTE GENERAL** con el primer tipo minorista (MENOR 1).
+  El backend **recalcula todos los precios** (zona de la sede + tipo de cliente + presentación) y valida:
+  sin precio = no se vende; "al mayor solo cerrados"; venta de N en N; el monto recibido alcanza el total.
+  Pago en **efectivo** con cálculo de **cambio**. El vendedor no puede cambiar precios ni hacer descuentos.
+- **Nota de venta en PDF** (`GET /sales/:id/pdf`), tamaño carta; si se anula, sale marcada "ANULADA".
+- **Ventas del día** (`GET /sales?date=YYYY-MM-DD`): total, cantidad, anuladas y total por vendedor.
+- **Anular** (`POST /sales/:id/cancel`, con motivo): Admin o Admin Sucursal de la sede.
+- **Stock**: la configuración `deductStockOnSale` (apagada por defecto) decide si cada venta descuenta stock.
+  Se enciende desde Ventas del día (solo Admin) cuando el inventario real esté confirmado.
+- Los ítems de una venta son inmutables (trigger); la venta se anula, no se edita.
+
+Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (su sede).
