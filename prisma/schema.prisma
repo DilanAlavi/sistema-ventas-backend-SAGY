@@ -419,6 +419,8 @@ model PriceList {
   sortOrder      Int      @default(0) @map("sort_order")
   /// true = lista mayorista (aplica "solo paquetes cerrados" si el producto lo pide)
   isWholesale    Boolean  @default(false) @map("is_wholesale")
+  /// true = precio Plus: solo el Admin lo asigna a clientes; no aparece en la lista general
+  isSpecial      Boolean  @default(false) @map("is_special")
   fallbackListId String?  @map("fallback_list_id") @db.Uuid
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at")

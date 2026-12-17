@@ -112,7 +112,7 @@ export class SalesService {
   /** Tipo de cliente por defecto (CLIENTE GENERAL): el primer minorista activo, ej. MENOR 1 */
   async defaultList() {
     const list = await this.prisma.priceList.findFirst({
-      where: { isActive: true, isWholesale: false },
+      where: { isActive: true, isWholesale: false, isSpecial: false },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     });
     if (!list)

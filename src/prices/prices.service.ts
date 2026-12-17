@@ -135,6 +135,7 @@ export class PricesService {
         normalizedName: normalizeKey(name),
         sortOrder: dto.sortOrder ?? 0,
         isWholesale: dto.isWholesale ?? false,
+        isSpecial: dto.isSpecial ?? false,
         fallbackListId: dto.fallbackListId ?? null,
       },
     });
@@ -165,6 +166,7 @@ export class PricesService {
     }
     if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
     if (dto.isWholesale !== undefined) data.isWholesale = dto.isWholesale;
+    if (dto.isSpecial !== undefined) data.isSpecial = dto.isSpecial;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
     if (dto.fallbackListId !== undefined) {
       if (dto.fallbackListId) {
@@ -181,6 +183,60 @@ export class PricesService {
       details: { target: list.name },
     });
     return list;
+  }
+
+  /** Precios Plus: cada lista especial con sus clientes y los productos que tienen precio propio */
+  async plusSummary() {
+    const lists = await this.prisma.priceList.findMany({
+      where: { isSpecial: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      include: {
+        fallback: { select: { id: true, name: true } },
+        customers: {
+          select: {
+            id: true,
+            name: true,
+            documentNumber: true,
+            phone: true,
+            isActive: true,
+          },
+          orderBy: { name: 'asc' },
+        },
+        prices: {
+          include: {
+            zone: { select: { id: true, name: true } },
+            presentation: {
+              select: {
+                id: true,
+                name: true,
+                sortOrder: true,
+                product: { select: { id: true, code: true, name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    return lists.map(({ prices, ...l }) => ({
+      ...l,
+      prices: prices
+        .map((r) => ({
+          productId: r.presentation.product.id,
+          productCode: r.presentation.product.code,
+          productName: r.presentation.product.name,
+          presentation: r.presentation.name,
+          presentationOrder: r.presentation.sortOrder,
+          zone: r.zone.name,
+          mode: r.mode,
+          amount: r.amount === null ? null : fromCents(toCents(r.amount)),
+        }))
+        .sort(
+          (a, b) =>
+            a.productName.localeCompare(b.productName) ||
+            a.presentationOrder - b.presentationOrder ||
+            a.zone.localeCompare(b.zone),
+        ),
+    }));
   }
 
   async createZone(actor: AuthUser, dto: CreateZoneDto, ctx: RequestContext) {
@@ -340,7 +396,9 @@ export class PricesService {
   async findAll(actor: AuthUser, q: QueryPricesDto) {
     const isAdmin = actor.role === Role.ADMIN;
     const zoneId = await this.zoneFor(actor, q.zoneId);
-    const lists = (await this.activeLists()).filter((l) => l.isActive);
+    const lists = (await this.activeLists()).filter(
+      (l) => l.isActive && !l.isSpecial,
+    );
     if (!zoneId) {
       return { ...paginate([], 0, q), zoneId: null, lists };
     }
@@ -428,6 +486,8 @@ export class PricesService {
     ]);
     // Admin ve todas las zonas; el resto solo la zona de su sede
     const myZone = isAdmin ? null : await this.zoneFor(actor);
+    // Los precios Plus solo los ve el Admin
+    const visibleLists = isAdmin ? lists : lists.filter((l) => !l.isSpecial);
     const zonesOut = isAdmin ? zones : zones.filter((z) => z.id === myZone);
 
     const { presentations, ...p } = product;
@@ -461,12 +521,12 @@ export class PricesService {
             p,
             presentations,
             rows.filter((r) => r.zoneId === z.id),
-            lists.filter((l) => l.isActive),
+            visibleLists.filter((l) => l.isActive),
             isAdmin,
           ),
         ]),
       ),
-      lists,
+      lists: visibleLists,
       zones: zonesOut,
       history,
     };

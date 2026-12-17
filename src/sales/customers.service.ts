@@ -19,7 +19,9 @@ import {
 } from './dto/sales.dto';
 
 export const customerInclude = {
-  priceList: { select: { id: true, name: true, isWholesale: true } },
+  priceList: {
+    select: { id: true, name: true, isWholesale: true, isSpecial: true },
+  },
 } satisfies Prisma.CustomerInclude;
 
 const searchText = (c: {
@@ -66,7 +68,7 @@ export class CustomersService {
 
   async create(actor: AuthUser, dto: CreateCustomerDto, ctx: RequestContext) {
     const name = upperClean(dto.name);
-    await this.assertList(dto.priceListId);
+    await this.assertList(dto.priceListId, actor);
     await this.assertDocumentFree(dto.documentNumber);
     const customer = await this.prisma.customer.create({
       data: {
@@ -104,7 +106,14 @@ export class CustomersService {
         'Solo el Administrador puede activar o desactivar clientes',
       );
     }
-    if (dto.priceListId) await this.assertList(dto.priceListId);
+    if (dto.priceListId && dto.priceListId !== current.priceListId) {
+      if (current.priceList.isSpecial && actor.role !== Role.ADMIN) {
+        throw new ForbiddenException(
+          'Este cliente tiene precio Plus: solo el Administrador puede cambiarle el tipo de cliente',
+        );
+      }
+      await this.assertList(dto.priceListId, actor);
+    }
     if (dto.documentNumber && dto.documentNumber !== current.documentNumber) {
       await this.assertDocumentFree(dto.documentNumber);
     }
@@ -155,10 +164,14 @@ export class CustomersService {
     return updated;
   }
 
-  private async assertList(id: string) {
+  private async assertList(id: string, actor: AuthUser) {
     const list = await this.prisma.priceList.findUnique({ where: { id } });
     if (!list || !list.isActive)
       throw new BadRequestException('Tipo de cliente no válido');
+    if (list.isSpecial && actor.role !== Role.ADMIN)
+      throw new ForbiddenException(
+        'Solo el Administrador puede asignar precios Plus',
+      );
   }
 
   private async assertDocumentFree(doc?: string | null) {

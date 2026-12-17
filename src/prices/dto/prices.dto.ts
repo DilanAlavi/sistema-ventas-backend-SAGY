@@ -41,6 +41,11 @@ export class CreatePriceListDto {
   @IsBoolean()
   isWholesale?: boolean;
 
+  /** Precio Plus: solo el Admin lo asigna a clientes */
+  @IsOptional()
+  @IsBoolean()
+  isSpecial?: boolean;
+
   /** Si no tiene precio, usar el de esta lista */
   @IsOptional()
   @IsUUID()
