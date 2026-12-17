@@ -22,6 +22,18 @@ export const customerInclude = {
   priceList: {
     select: { id: true, name: true, isWholesale: true, isSpecial: true },
   },
+  // Estados Plus del cliente: la caja sabe en qué productos recibe precio Plus
+  plusGroups: {
+    select: {
+      group: {
+        select: {
+          name: true,
+          isMain: true,
+          products: { select: { productId: true } },
+        },
+      },
+    },
+  },
 } satisfies Prisma.CustomerInclude;
 
 const searchText = (c: {
@@ -40,6 +52,7 @@ export class CustomersService {
   async findAll(q: QueryCustomersDto) {
     const where: Prisma.CustomerWhereInput = {
       priceListId: q.priceListId,
+      ...(q.wholesale ? { priceList: { isWholesale: true } } : {}),
       isActive:
         q.status === 'active'
           ? true
@@ -68,7 +81,7 @@ export class CustomersService {
 
   async create(actor: AuthUser, dto: CreateCustomerDto, ctx: RequestContext) {
     const name = upperClean(dto.name);
-    await this.assertList(dto.priceListId, actor);
+    await this.assertList(dto.priceListId);
     await this.assertDocumentFree(dto.documentNumber);
     const customer = await this.prisma.customer.create({
       data: {
@@ -107,12 +120,7 @@ export class CustomersService {
       );
     }
     if (dto.priceListId && dto.priceListId !== current.priceListId) {
-      if (current.priceList.isSpecial && actor.role !== Role.ADMIN) {
-        throw new ForbiddenException(
-          'Este cliente tiene precio Plus: solo el Administrador puede cambiarle el tipo de cliente',
-        );
-      }
-      await this.assertList(dto.priceListId, actor);
+      await this.assertList(dto.priceListId);
     }
     if (dto.documentNumber && dto.documentNumber !== current.documentNumber) {
       await this.assertDocumentFree(dto.documentNumber);
@@ -164,14 +172,11 @@ export class CustomersService {
     return updated;
   }
 
-  private async assertList(id: string, actor: AuthUser) {
+  private async assertList(id: string) {
     const list = await this.prisma.priceList.findUnique({ where: { id } });
-    if (!list || !list.isActive)
+    // PLUS no es un tipo de cliente: se da por estados Plus (Precios → Precios Plus)
+    if (!list || !list.isActive || list.isSpecial)
       throw new BadRequestException('Tipo de cliente no válido');
-    if (list.isSpecial && actor.role !== Role.ADMIN)
-      throw new ForbiddenException(
-        'Solo el Administrador puede asignar precios Plus',
-      );
   }
 
   private async assertDocumentFree(doc?: string | null) {

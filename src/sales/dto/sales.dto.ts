@@ -1,5 +1,5 @@
 import { PartialType } from '@nestjs/mapped-types';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -64,6 +64,12 @@ export class QueryCustomersDto extends PaginationDto {
   @IsOptional()
   @IsUUID()
   priceListId?: string;
+
+  /** Solo clientes mayoristas */
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  wholesale?: boolean;
 
   @IsOptional()
   @IsIn(['active', 'inactive'])

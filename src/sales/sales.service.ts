@@ -19,6 +19,7 @@ import { normalizeKey } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
 import { TX_OPTIONS, addStock, removeStock } from '../inventory/stock-ledger';
 import { toCents } from '../prices/pricing';
+import { PlusService } from '../prices/plus.service';
 import { PricesService } from '../prices/prices.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
@@ -57,6 +58,7 @@ export class SalesService {
     private readonly audit: AuditService,
     private readonly prices: PricesService,
     private readonly settings: SettingsService,
+    private readonly plus: PlusService,
   ) {}
 
   // ───────────────────────────── Sede y precios ─────────────────────────────
@@ -217,6 +219,7 @@ export class SalesService {
       throw new BadRequestException('El cliente no existe o está desactivado');
     }
     const list = customer ? customer.priceList : await this.defaultList();
+    const plus = await this.plus.contextFor(customer);
     if (!list.isActive)
       throw new BadRequestException(
         `El tipo de cliente ${list.name} está desactivado`,
@@ -281,7 +284,14 @@ export class SalesService {
         );
       }
       const row = tables.get(product.id)!.find((x) => x.id === pres.id);
-      const eff = row?.prices[list.id];
+      // Precio Plus: cliente mayorista en un estado que incluye este producto y
+      // la presentación tiene precio Plus propio (ej. solo la caja cerrada)
+      const plusEff =
+        plus && PlusService.applies(plus, product.id)
+          ? row?.prices[plus.plusListId]
+          : undefined;
+      const eff =
+        plusEff && !plusEff.inherited ? plusEff : row?.prices[list.id];
       if (!row || !eff || !row.units) {
         throw new BadRequestException(
           `${product.code} ${product.name}: no se vende por ${pres.name} a ${list.name} en la zona ${location.priceZone.name}`,

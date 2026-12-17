@@ -254,6 +254,7 @@ model Product {
   presentations  ProductPresentation[]
   saleItems      SaleItem[]
   priceHistory   PriceHistory[]
+  plusGroups     PlusGroupProduct[]
 
   @@index([brandId])
   @@index([categoryId])
@@ -533,9 +534,52 @@ model Customer {
   priceList PriceList @relation(fields: [priceListId], references: [id])
   createdBy User?     @relation(fields: [createdById], references: [id])
   sales     Sale[]
+  plusGroups PlusGroupCustomer[]
 
   @@index([name])
   @@map("customers")
+}
+
+/// Estado Plus: productos (que tienen precio Plus) + clientes mayoristas que lo reciben.
+/// El principal (isMain) da precio Plus en TODOS los productos con precio Plus.
+model PlusGroup {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String   @unique
+  normalizedName String   @unique @map("normalized_name")
+  isMain         Boolean  @default(false) @map("is_main")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  products  PlusGroupProduct[]
+  customers PlusGroupCustomer[]
+
+  @@map("plus_groups")
+}
+
+model PlusGroupProduct {
+  groupId   String   @map("group_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  group   PlusGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  product Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, productId])
+  @@index([productId])
+  @@map("plus_group_products")
+}
+
+model PlusGroupCustomer {
+  groupId    String   @map("group_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  group    PlusGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  customer Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, customerId])
+  @@index([customerId])
+  @@map("plus_group_customers")
 }
 
 enum SaleStatus {

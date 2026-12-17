@@ -50,12 +50,6 @@ export class PricesController {
     return this.prices.config();
   }
 
-  @Get('plus')
-  @Roles(Role.ADMIN)
-  plus() {
-    return this.prices.plusSummary();
-  }
-
   @Post('lists')
   @Roles(Role.ADMIN)
   createList(

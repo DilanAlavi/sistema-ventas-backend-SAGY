@@ -185,60 +185,6 @@ export class PricesService {
     return list;
   }
 
-  /** Precios Plus: cada lista especial con sus clientes y los productos que tienen precio propio */
-  async plusSummary() {
-    const lists = await this.prisma.priceList.findMany({
-      where: { isSpecial: true },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      include: {
-        fallback: { select: { id: true, name: true } },
-        customers: {
-          select: {
-            id: true,
-            name: true,
-            documentNumber: true,
-            phone: true,
-            isActive: true,
-          },
-          orderBy: { name: 'asc' },
-        },
-        prices: {
-          include: {
-            zone: { select: { id: true, name: true } },
-            presentation: {
-              select: {
-                id: true,
-                name: true,
-                sortOrder: true,
-                product: { select: { id: true, code: true, name: true } },
-              },
-            },
-          },
-        },
-      },
-    });
-    return lists.map(({ prices, ...l }) => ({
-      ...l,
-      prices: prices
-        .map((r) => ({
-          productId: r.presentation.product.id,
-          productCode: r.presentation.product.code,
-          productName: r.presentation.product.name,
-          presentation: r.presentation.name,
-          presentationOrder: r.presentation.sortOrder,
-          zone: r.zone.name,
-          mode: r.mode,
-          amount: r.amount === null ? null : fromCents(toCents(r.amount)),
-        }))
-        .sort(
-          (a, b) =>
-            a.productName.localeCompare(b.productName) ||
-            a.presentationOrder - b.presentationOrder ||
-            a.zone.localeCompare(b.zone),
-        ),
-    }));
-  }
-
   async createZone(actor: AuthUser, dto: CreateZoneDto, ctx: RequestContext) {
     const name = upperClean(dto.name);
     await this.assertZoneNameFree(name);
