@@ -141,6 +141,33 @@ export class PriceCellDto {
   sourcePresentationId?: string;
 }
 
+/** Precio por cantidad: desde minUnits piezas del producto, esta presentación cuesta amount */
+export class PriceTierDto {
+  @IsUUID()
+  presentationId: string;
+
+  @IsUUID()
+  zoneId: string;
+
+  @IsUUID()
+  priceListId: string;
+
+  @Type(() => Number)
+  @IsInt({ message: 'La cantidad mínima debe ser un número entero de piezas' })
+  @Min(2, { message: 'El precio por cantidad empieza desde 2 piezas' })
+  @Max(1_000_000)
+  minUnits: number;
+
+  @Type(() => Number)
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'Los precios deben tener máximo 2 decimales' },
+  )
+  @Min(0)
+  @Max(10_000_000)
+  amount: number;
+}
+
 export class SaveProductPricesDto {
   /** 1 = suelto; 2 = siempre en pares… */
   @Type(() => Number)
@@ -163,6 +190,14 @@ export class SaveProductPricesDto {
   @ValidateNested({ each: true })
   @Type(() => PriceCellDto)
   prices: PriceCellDto[];
+
+  /** Si no se envía, se conservan los precios por cantidad actuales */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => PriceTierDto)
+  tiers?: PriceTierDto[];
 }
 
 export class QueryPricesDto extends PaginationDto {

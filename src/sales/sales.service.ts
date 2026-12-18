@@ -18,7 +18,7 @@ import { paginate } from '../common/dto/pagination.dto';
 import { normalizeKey } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
 import { TX_OPTIONS, addStock, removeStock } from '../inventory/stock-ledger';
-import { toCents } from '../prices/pricing';
+import { fromCents, presentationUnits, toCents } from '../prices/pricing';
 import { PlusService } from '../prices/plus.service';
 import { PricesService } from '../prices/prices.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -138,6 +138,8 @@ export class SalesService {
       this.prisma.product.findMany({
         where: {
           isActive: true,
+          // Solo lo que se vende en esta sucursal
+          presentations: { some: { prices: { some: { zoneId } } } },
           AND: terms.map((term) => ({
             OR: [
               { searchText: { contains: term } },
@@ -150,7 +152,10 @@ export class SalesService {
           presentations: {
             where: { isActive: true },
             orderBy: { sortOrder: 'asc' },
-            include: { prices: { where: { zoneId } } },
+            include: {
+              prices: { where: { zoneId } },
+              tiers: { where: { zoneId }, orderBy: { minUnits: 'asc' } },
+            },
           },
         },
         orderBy: { code: 'asc' },
@@ -198,9 +203,52 @@ export class SalesService {
             prices: Object.fromEntries(
               activeLists.map((l) => [l.id, x.prices[l.id] ?? null]),
             ),
+            /** Precio por cantidad de cada tipo de cliente (con su respaldo) */
+            tiers: Object.fromEntries(
+              activeLists.map((l) => [
+                l.id,
+                this.tiersFor(
+                  p.presentations.find((pp) => pp.id === x.id),
+                  l.id,
+                  lists,
+                ).map((t) => ({
+                  minUnits: t.minUnits,
+                  amount: fromCents(toCents(t.amount)),
+                })),
+              ]),
+            ),
           })),
       })),
     };
+  }
+
+  /**
+   * Precios por cantidad que aplican a un tipo de cliente: los de la lista que da
+   * el precio normal (la propia o su respaldo, ej. MENOR 2 → MENOR 1).
+   * Ordenados de menor a mayor cantidad.
+   */
+  private tiersFor<
+    T extends { priceListId: string; minUnits: number; amount: Prisma.Decimal },
+  >(
+    pres: { prices: { priceListId: string }[]; tiers: T[] } | undefined,
+    listId: string,
+    lists: { id: string; fallbackListId: string | null }[],
+  ): T[] {
+    if (!pres) return [];
+    const byId = new Map(lists.map((l) => [l.id, l]));
+    const seen = new Set<string>();
+    let cur = byId.get(listId);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (pres.prices.some((p) => p.priceListId === cur!.id)) {
+        const id = cur.id;
+        return pres.tiers
+          .filter((t) => t.priceListId === id)
+          .sort((a, b) => a.minUnits - b.minUnits);
+      }
+      cur = cur.fallbackListId ? byId.get(cur.fallbackListId) : undefined;
+    }
+    return [];
   }
 
   // ───────────────────────────── Registrar venta ─────────────────────────────
@@ -231,7 +279,12 @@ export class SalesService {
       this.prisma.product.findMany({
         where: { id: { in: productIds } },
         include: {
-          presentations: { include: { prices: { where: { zoneId } } } },
+          presentations: {
+            include: {
+              prices: { where: { zoneId } },
+              tiers: { where: { zoneId } },
+            },
+          },
         },
       }),
     ]);
@@ -252,6 +305,21 @@ export class SalesService {
       merged.set(
         key,
         prev ? { ...prev, quantity: prev.quantity + i.quantity } : { ...i },
+      );
+    }
+
+    // Piezas de cada producto en toda la venta (para el precio por cantidad)
+    const productUnits = new Map<string, number>();
+    for (const item of merged.values()) {
+      const product = productMap.get(item.productId);
+      const pres = product?.presentations.find(
+        (p) => p.id === item.presentationId,
+      );
+      if (!product || !pres) continue;
+      const units = presentationUnits(pres, product) ?? 0;
+      productUnits.set(
+        product.id,
+        (productUnits.get(product.id) ?? 0) + units * item.quantity,
       );
     }
 
@@ -315,7 +383,14 @@ export class SalesService {
           `${product.code}: se vende de ${product.saleMultiple} en ${product.saleMultiple}`,
         );
       }
-      const unitCents = toCents(eff.amount)!;
+      // Precio por cantidad (no aplica sobre un precio Plus)
+      const tier =
+        eff === plusEff
+          ? undefined
+          : this.tiersFor(pres, list.id, lists)
+              .filter((t) => t.minUnits <= (productUnits.get(product.id) ?? 0))
+              .at(-1);
+      const unitCents = tier ? toCents(tier.amount)! : toCents(eff.amount)!;
       const subtotalCents = unitCents * item.quantity;
       totalCents += subtotalCents;
       lines.push({

@@ -76,6 +76,13 @@ type DbPrice = {
   sourcePresentationId: string | null;
 };
 
+type PriceTierDtoLike = {
+  presentationId: string;
+  zoneId: string;
+  priceListId: string;
+  minUnits: number;
+};
+
 @Injectable()
 export class PricesService {
   constructor(
@@ -355,7 +362,8 @@ export class PricesService {
       brandId: q.brandId,
       status: 'active',
     });
-    if (q.priced === 'with') {
+    // Los que no son Admin solo ven lo que se vende en su sucursal
+    if (q.priced === 'with' || !isAdmin) {
       where.presentations = { some: { prices: { some: { zoneId } } } };
     } else if (q.priced === 'without') {
       where.presentations = { none: { prices: { some: { zoneId } } } };
@@ -400,7 +408,7 @@ export class PricesService {
         ...productSelect,
         presentations: {
           orderBy: { sortOrder: 'asc' },
-          include: { prices: true },
+          include: { prices: true, tiers: true },
         },
       },
     });
@@ -472,6 +480,17 @@ export class PricesService {
           ),
         ]),
       ),
+      tiers: isAdmin
+        ? presentations.flatMap((x) =>
+            x.tiers.map((t) => ({
+              presentationId: t.presentationId,
+              zoneId: t.zoneId,
+              priceListId: t.priceListId,
+              minUnits: t.minUnits,
+              amount: fromCents(toCents(t.amount)),
+            })),
+          )
+        : [],
       lists: visibleLists,
       zones: zonesOut,
       history,
@@ -502,7 +521,10 @@ export class PricesService {
       where: { id: productId },
       include: {
         presentations: {
-          include: { prices: { include: { zone: true, priceList: true } } },
+          include: {
+            prices: { include: { zone: true, priceList: true } },
+            tiers: { include: { zone: true, priceList: true } },
+          },
         },
       },
     });
@@ -566,8 +588,13 @@ export class PricesService {
     const presIds = new Set(presentations.map((p) => p.id));
 
     // 2) Precios
-    const zoneIds = [...new Set(dto.prices.map((c) => c.zoneId))];
-    const listIds = [...new Set(dto.prices.map((c) => c.priceListId))];
+    const tiers = dto.tiers;
+    const zoneIds = [
+      ...new Set([...dto.prices, ...(tiers ?? [])].map((c) => c.zoneId)),
+    ];
+    const listIds = [
+      ...new Set([...dto.prices, ...(tiers ?? [])].map((c) => c.priceListId)),
+    ];
     const [zones, lists] = await Promise.all([
       this.prisma.priceZone.findMany({ where: { id: { in: zoneIds } } }),
       this.prisma.priceList.findMany({ where: { id: { in: listIds } } }),
@@ -614,6 +641,28 @@ export class PricesService {
         cur = cells.get(
           cellKey({ ...cur, presentationId: cur.sourcePresentationId! }),
         );
+      }
+    }
+
+    // 2b) Precios por cantidad: sobre un precio propio, más barato que el normal
+    const tierKey = (t: PriceTierDtoLike) =>
+      `${t.presentationId}|${t.zoneId}|${t.priceListId}|${t.minUnits}`;
+    if (tiers) {
+      const seenTiers = new Set<string>();
+      for (const t of tiers) {
+        if (!presIds.has(t.presentationId))
+          throw new BadRequestException(
+            'Precio por cantidad de una presentación inexistente',
+          );
+        if (seenTiers.has(tierKey(t)))
+          throw new BadRequestException(
+            'Hay dos precios por cantidad iguales (misma presentación, tipo de cliente y cantidad)',
+          );
+        seenTiers.add(tierKey(t));
+        if (!cells.has(cellKey(t)))
+          throw new BadRequestException(
+            'Pon primero el precio normal de la presentación antes de su precio por cantidad',
+          );
       }
     }
 
@@ -682,6 +731,56 @@ export class PricesService {
         });
       }
     }
+    if (tiers) {
+      const tierLabel = (presName: string, minUnits: number) =>
+        `${presName} desde ${minUnits} pzas`;
+      const oldTiers = new Map(
+        product.presentations.flatMap((p) =>
+          p.tiers.map((t) => [
+            tierKey(t),
+            {
+              presentation: tierLabel(p.name, t.minUnits),
+              zone: t.zone.name,
+              list: t.priceList.name,
+              text: Number(t.amount).toFixed(2),
+            },
+          ]),
+        ),
+      );
+      const newTiers = new Set<string>();
+      for (const t of tiers) {
+        const key = tierKey(t);
+        newTiers.add(key);
+        const text = Number(t.amount).toFixed(2);
+        const old = oldTiers.get(key);
+        if (!old || old.text !== text)
+          history.push({
+            productId,
+            presentation: tierLabel(
+              newPresName.get(t.presentationId)!,
+              t.minUnits,
+            ),
+            zone: zoneName.get(t.zoneId),
+            priceList: listName.get(t.priceListId),
+            field: 'PRECIO',
+            oldValue: old?.text ?? null,
+            newValue: text,
+            userId: actor.id,
+          });
+      }
+      for (const [key, old] of oldTiers)
+        if (!newTiers.has(key))
+          history.push({
+            productId,
+            presentation: old.presentation,
+            zone: old.zone,
+            priceList: old.list,
+            field: 'PRECIO',
+            oldValue: old.text,
+            newValue: null,
+            userId: actor.id,
+          });
+    }
     for (const p of presentations) {
       const before = oldPres.get(p.id);
       const oldCost = before?.costPrice
@@ -742,6 +841,22 @@ export class PricesService {
             c.mode === 'DERIVED' ? c.sourcePresentationId : null,
         })),
       }),
+      ...(tiers
+        ? [
+            this.prisma.priceTier.deleteMany({
+              where: { presentation: { productId } },
+            }),
+            this.prisma.priceTier.createMany({
+              data: tiers.map((t) => ({
+                presentationId: t.presentationId,
+                zoneId: t.zoneId,
+                priceListId: t.priceListId,
+                minUnits: t.minUnits,
+                amount: t.amount,
+              })),
+            }),
+          ]
+        : []),
       ...(history.length
         ? [this.prisma.priceHistory.createMany({ data: history })]
         : []),

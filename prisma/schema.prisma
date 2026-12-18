@@ -408,6 +408,8 @@ model PriceZone {
   locations Location[]
   prices    Price[]
 
+  tiers     PriceTier[]
+
   @@map("price_zones")
 }
 
@@ -431,6 +433,8 @@ model PriceList {
   customers  Customer[]
   dependents PriceList[] @relation("PriceListFallback")
   prices     Price[]
+
+  tiers      PriceTier[]
 
   @@map("price_lists")
 }
@@ -464,6 +468,7 @@ model ProductPresentation {
   product   Product @relation(fields: [productId], references: [id])
   prices    Price[] @relation("PricePresentation")
   sourcedBy Price[] @relation("PriceSource")
+  tiers     PriceTier[]
 
   @@unique([productId, name])
   @@index([productId])
@@ -494,6 +499,25 @@ model Price {
   @@unique([presentationId, zoneId, priceListId])
   @@index([zoneId, priceListId])
   @@map("prices")
+}
+
+/// Precio por cantidad: si el cliente lleva desde minUnits piezas de este producto
+/// (sumando todas sus presentaciones), esta presentación se cobra a amount.
+model PriceTier {
+  id             String  @id @default(uuid()) @db.Uuid
+  presentationId String  @map("presentation_id") @db.Uuid
+  zoneId         String  @map("zone_id") @db.Uuid
+  priceListId    String  @map("price_list_id") @db.Uuid
+  minUnits       Int     @map("min_units")
+  amount         Decimal @db.Decimal(12, 2)
+
+  presentation ProductPresentation @relation(fields: [presentationId], references: [id], onDelete: Cascade)
+  zone         PriceZone           @relation(fields: [zoneId], references: [id])
+  priceList    PriceList           @relation(fields: [priceListId], references: [id])
+
+  @@unique([presentationId, zoneId, priceListId, minUnits])
+  @@index([zoneId])
+  @@map("price_tiers")
 }
 
 /// Historial de cambios de precio (inmutable)
