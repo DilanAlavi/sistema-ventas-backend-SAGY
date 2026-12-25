@@ -254,3 +254,24 @@ Lógica de cálculo: `src/prices/pricing.ts` (la misma en el frontend: `src/lib/
 - Los ítems de una venta son inmutables (trigger); la venta se anula, no se edita.
 
 Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (su sede).
+
+## Módulo de Caja (arqueo)
+
+- Cada usuario que vende abre su **turno de caja** (`cash_sessions`) con el efectivo inicial.
+  **Sin caja abierta no se puede vender** (409, `code: CASH_NOT_OPEN`) y solo puede haber una abierta por
+  usuario (índice único). Cada venta guarda su `cash_session_id`.
+- **Esperado** = inicial + ventas − devoluciones + cobros de crédito + entradas − retiros. Al cerrar se guarda
+  lo esperado, lo contado, la diferencia y el resumen del turno (`src/cash/cash-math.ts`).
+- **Entradas y retiros** (`cash_movements`) con motivo obligatorio; no se editan ni se borran (trigger).
+- **Una caja cerrada no se reabre** ni cambia (trigger): el Admin solo puede dejarle una nota.
+- **Anular una venta:** si su turno sigue abierto, deja de sumar en ese turno. Si ya cerró, el efectivo sale
+  como devolución de la caja abierta de quien anula (debe tener una en esa sede).
+- Los movimientos `CREDIT_PAYMENT` están previstos para el módulo de créditos, que todavía no existe.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/cash/current` | Mi caja abierta (`{ session: null }` si no hay) |
+| POST | `/cash/open`, `/cash/movements`, `/cash/close` | Abrir, registrar entrada/retiro y cerrar |
+| GET | `/cash/sessions` | Historial con filtros (Admin: todas las sedes; Admin Sucursal: la suya) |
+| GET | `/cash/sessions/:id`, `/cash/sessions/:id/pdf` | Detalle y arqueo en PDF |
+| PUT | `/cash/sessions/:id/admin-note` | Nota de corrección (Admin) |

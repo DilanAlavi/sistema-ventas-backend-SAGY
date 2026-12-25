@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
+import { CashModule } from './cash/cash.module';
 import { CatalogsModule } from './catalogs/catalogs.module';
 import { CompanyModule } from './company/company.module';
 import { ProductsModule } from './products/products.module';
@@ -29,6 +30,7 @@ import { UsersModule } from './users/users.module';
     InventoryModule,
     PricesModule,
     SettingsModule,
+    CashModule,
     SalesModule,
   ],
   controllers: [HealthController, DashboardController],

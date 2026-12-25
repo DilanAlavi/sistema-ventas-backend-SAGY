@@ -14,10 +14,12 @@ import {
 } from '@prisma/client';
 import { AuditAction } from '../audit/audit-actions';
 import { AuditService } from '../audit/audit.service';
+import { CashService } from '../cash/cash.service';
 import { paginate } from '../common/dto/pagination.dto';
 import { normalizeKey } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
 import { TX_OPTIONS, addStock, removeStock } from '../inventory/stock-ledger';
+import { resolveSellingLocation } from '../locations/selling-location';
 import { fromCents, presentationUnits, toCents } from '../prices/pricing';
 import { PlusService } from '../prices/plus.service';
 import { PricesService } from '../prices/prices.service';
@@ -59,6 +61,7 @@ export class SalesService {
     private readonly prices: PricesService,
     private readonly settings: SettingsService,
     private readonly plus: PlusService,
+    private readonly cash: CashService,
   ) {}
 
   // ───────────────────────────── Sede y precios ─────────────────────────────
@@ -83,32 +86,8 @@ export class SalesService {
     });
   }
 
-  private async sellingLocation(actor: AuthUser, requested?: string) {
-    if (
-      actor.role !== Role.ADMIN &&
-      requested &&
-      requested !== actor.locationId
-    ) {
-      throw new ForbiddenException('Solo puedes vender en tu sede');
-    }
-    const id =
-      actor.role === Role.ADMIN
-        ? (requested ?? actor.locationId)
-        : actor.locationId;
-    const location = await this.prisma.location.findUnique({
-      where: { id },
-      include: { priceZone: true },
-    });
-    if (!location || !location.isActive)
-      throw new BadRequestException('La sede no existe o está desactivada');
-    if (location.type === LocationType.WAREHOUSE)
-      throw new BadRequestException('Los almacenes no venden');
-    if (!location.priceZone || !location.priceZone.isActive) {
-      throw new BadRequestException(
-        `${location.name} no tiene zona de precios. Configúrala en Precios → Configuración.`,
-      );
-    }
-    return { ...location, priceZone: location.priceZone };
+  private sellingLocation(actor: AuthUser, requested?: string) {
+    return resolveSellingLocation(this.prisma, actor, requested);
   }
 
   /** Tipo de cliente por defecto (CLIENTE GENERAL): el primer minorista activo, ej. MENOR 1 */
@@ -256,6 +235,8 @@ export class SalesService {
   async create(actor: AuthUser, dto: CreateSaleDto, ctx: RequestContext) {
     const location = await this.sellingLocation(actor, dto.locationId);
     const zoneId = location.priceZone.id;
+    // Sin caja abierta no se vende (se vuelve a verificar al guardar)
+    await this.cash.requireOpen(this.prisma, actor.id, location);
 
     const customer = dto.customerId
       ? await this.prisma.customer.findUnique({
@@ -415,8 +396,10 @@ export class SalesService {
 
     const deduct = await this.settings.get('deductStockOnSale');
     const sale = await this.prisma.$transaction(async (tx) => {
+      const cashSession = await this.cash.requireOpen(tx, actor.id, location);
       const created = await tx.sale.create({
         data: {
+          cashSessionId: cashSession.id,
           locationId: location.id,
           zoneName: location.priceZone.name,
           customerId: customer?.id ?? null,
@@ -602,7 +585,13 @@ export class SalesService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    const refundedFrom = await this.prisma.$transaction(async (tx) => {
+      const refund = await this.cash.refundCancelledSale(
+        tx,
+        actor,
+        sale,
+        `VENTA ${saleNumber(sale.number)}`,
+      );
       const result = await tx.sale.updateMany({
         where: { id, status: SaleStatus.COMPLETED },
         data: {
@@ -641,6 +630,7 @@ export class SalesService {
         }
         await tx.stockMovement.createMany({ data: movements });
       }
+      return refund;
     }, TX_OPTIONS);
 
     await this.audit.logFor(actor, ctx, {
@@ -651,6 +641,7 @@ export class SalesService {
         target: saleNumber(sale.number),
         total: sale.total.toFixed(2),
         reason: dto.reason,
+        ...(refundedFrom ? { refundedFrom } : {}),
       },
     });
     return this.findOne(actor, id);

@@ -45,6 +45,10 @@ export const AuditAction = {
   CUSTOMER_UPDATED: 'CUSTOMER_UPDATED',
   SALE_CREATED: 'SALE_CREATED',
   SALE_CANCELLED: 'SALE_CANCELLED',
+  CASH_OPENED: 'CASH_OPENED',
+  CASH_CLOSED: 'CASH_CLOSED',
+  CASH_MOVEMENT: 'CASH_MOVEMENT',
+  CASH_NOTE_UPDATED: 'CASH_NOTE_UPDATED',
 } as const;
 
 export type AuditActionType = (typeof AuditAction)[keyof typeof AuditAction];
