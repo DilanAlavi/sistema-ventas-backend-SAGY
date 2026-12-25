@@ -280,6 +280,21 @@ Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (s
 - **Cuentas por cobrar**: `GET /receivables` (sede, búsqueda, vencidos), `GET /receivables/:customerId` (estado de cuenta),
   `GET /receivables/:customerId/pdf` y `GET /receivables/:customerId/payments/:id/pdf`. Admin, Admin Sucursal y Vendedor.
 
+## Cotizaciones
+
+`COT-000001`: precios ofrecidos a un cliente (registrado o con el nombre escrito). **No mueve caja ni stock** y no necesita
+caja abierta. Admin, Admin Sucursal y Vendedor ven todas las de su sede (el Admin, todas).
+
+- **Mismo precio que la venta**: `SalePricingService` (`src/sales/sale-pricing.service.ts`) es el único cálculo: tipo de
+  cliente, Plus, precio por cantidad, venta de N en N y mayorista solo cerrado. Ventas y cotizaciones lo usan igual.
+- **Estados**: VIGENTE, VENCIDA, CONVERTIDA y ANULADA. La vencida no se guarda: es una vigente cuya fecha pasó (7 días por
+  defecto, de 1 a 90; vale hasta el final del último día, hora de Bolivia).
+- **Convertir** (`POST /sales` con `quoteId`): `keepQuotedPrices` respeta lo cotizado solo si está vigente y es el mismo
+  cliente. Si de un producto cambia la cantidad o la presentación, ese producto va al precio de hoy. Una cotización da una
+  sola venta vigente (índice único); si esa venta se anula, se puede volver a convertir.
+- `GET /quotes` (estado, fechas, vendedor, sede, búsqueda), `POST /quotes`, `GET /quotes/:id`, `/:id/cart` (para la caja),
+  `/:id/pdf`, `/:id/text` (resumen para WhatsApp), `POST /quotes/:id/cancel` (quien la hizo o un administrador).
+
 ## Reportes de ventas
 
 Admin (todas las sedes) y Admin Sucursal (solo la suya, pida lo que pida). Código en `src/reports`.

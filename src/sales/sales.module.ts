@@ -7,11 +7,19 @@ import { CustomersService } from './customers.service';
 import { CustomersController, SalesController } from './sales.controller';
 import { ReceivablesController } from './receivables.controller';
 import { ReturnsService } from './returns.service';
+import { SalePricingService } from './sale-pricing.service';
 import { SalesService } from './sales.service';
 
 @Module({
   imports: [PricesModule, CashModule, FilesModule],
   controllers: [CustomersController, SalesController, ReceivablesController],
-  providers: [CustomersService, SalesService, ReturnsService, CreditService],
+  providers: [
+    CustomersService,
+    SalesService,
+    SalePricingService,
+    ReturnsService,
+    CreditService,
+  ],
+  exports: [SalePricingService],
 })
 export class SalesModule {}

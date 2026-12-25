@@ -142,6 +142,16 @@ export class CreateSaleDto {
   @IsString()
   @MaxLength(250)
   creditNote?: string | null;
+
+  /** Cotización que se convierte en esta venta */
+  @IsOptional()
+  @IsUUID()
+  quoteId?: string | null;
+
+  /** Respetar los precios cotizados (solo si está vigente). Sin enviar: precios de hoy */
+  @IsOptional()
+  @IsBoolean()
+  keepQuotedPrices?: boolean;
 }
 
 export class CancelSaleDto {

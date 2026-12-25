@@ -13,6 +13,7 @@ import { InventoryModule } from './inventory/inventory.module';
 import { LocationsModule } from './locations/locations.module';
 import { PricesModule } from './prices/prices.module';
 import { PurchasesModule } from './purchases/purchases.module';
+import { QuotesModule } from './quotes/quotes.module';
 import { ReportsModule } from './reports/reports.module';
 import { SalesModule } from './sales/sales.module';
 import { SettingsModule } from './settings/settings.module';
@@ -35,6 +36,7 @@ import { UsersModule } from './users/users.module';
     SettingsModule,
     CashModule,
     SalesModule,
+    QuotesModule,
     ReportsModule,
     PurchasesModule,
     FilesModule,

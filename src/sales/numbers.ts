@@ -3,4 +3,5 @@ const number = (prefix: string) => (n: number) =>
 
 export const saleNumber = number('VTA');
 export const returnNumber = number('DEV');
+export const quoteNumber = number('COT');
 export const receiptNumber = number('REC');

@@ -39,6 +39,7 @@ import { returnNumber, saleNumber } from './numbers';
 import { ReturnsService } from './returns.service';
 import { buildReturnPdf } from './return-pdf';
 import { buildSalePdf } from './sale-pdf';
+import { SalePricingService } from './sale-pricing.service';
 import { SalesService } from './sales.service';
 
 /** Quienes venden */
@@ -97,6 +98,7 @@ export class SalesController {
     private readonly returns: ReturnsService,
     private readonly prisma: PrismaService,
     private readonly files: FilesService,
+    private readonly pricing: SalePricingService,
   ) {}
 
   @Get('locations')
@@ -113,7 +115,7 @@ export class SalesController {
 
   @Get('default-list')
   async defaultList() {
-    const list = await this.sales.defaultList();
+    const list = await this.pricing.defaultList();
     return { id: list.id, name: list.name };
   }
 
