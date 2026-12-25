@@ -1,4 +1,14 @@
-import { IsIn, IsISO8601, IsOptional, IsUUID, Matches } from 'class-validator';
+import {
+  IsIn,
+  IsISO8601,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
+import { GENERAL } from './sale-lines';
 
 export const REPORT_SECTIONS = [
   'all',
@@ -40,4 +50,59 @@ export class ExportReportDto extends QueryReportDto {
   @IsOptional()
   @IsIn(REPORT_SECTIONS)
   section: ReportSection = 'all';
+}
+
+/** Por qué se ordena: piezas, monto en Bs o número de ventas */
+export const PRODUCT_SORTS = ['units', 'net', 'sales'] as const;
+export type ProductSort = (typeof PRODUCT_SORTS)[number];
+
+export const PRODUCT_VIEWS = [
+  'general',
+  'locations',
+  'customer',
+  'customer-locations',
+  'unsold',
+] as const;
+export type ProductView = (typeof PRODUCT_VIEWS)[number];
+
+export class QueryProductsDto extends QueryReportDto {
+  @IsOptional()
+  @IsUUID()
+  categoryId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  brandId?: string;
+
+  /** Tipo de cliente al comprar, o PLUS */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  type?: string;
+
+  /** Un cliente, o `general` (ventas sin cliente registrado) */
+  @ValidateIf(
+    (q: QueryProductsDto) =>
+      q.customerId !== undefined && q.customerId !== GENERAL,
+  )
+  @IsUUID()
+  customerId?: string;
+}
+
+export class ExportProductsDto extends QueryProductsDto {
+  @IsIn(['xlsx', 'pdf'])
+  format: 'xlsx' | 'pdf';
+
+  @IsOptional()
+  @IsIn(PRODUCT_VIEWS)
+  view: ProductView = 'general';
+
+  @IsOptional()
+  @IsIn(PRODUCT_SORTS)
+  sort: ProductSort = 'units';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  search?: string;
 }

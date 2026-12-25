@@ -14,14 +14,19 @@ import {
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import type { Response } from 'express';
+import { AuditAction } from '../audit/audit-actions';
+import { AuditService } from '../audit/audit.service';
 import {
   CurrentUser,
   ReqContext,
 } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
+import { normalizeKey } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
 import { FilesService } from '../files/files.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { buildCustomerHistoryExcel } from './customer-history-excel';
+import { CustomerHistoryService } from './customer-history.service';
 import { CustomersService } from './customers.service';
 import {
   CancelSaleDto,
@@ -35,6 +40,10 @@ import {
 } from './dto/sales.dto';
 import { CreditService } from './credit.service';
 import { UpdateCreditDto } from './dto/credit.dto';
+import {
+  CustomerHistoryDto,
+  ExportCustomerHistoryDto,
+} from './dto/customer-history.dto';
 import { returnNumber, saleNumber } from './numbers';
 import { ReturnsService } from './returns.service';
 import { buildReturnPdf } from './return-pdf';
@@ -44,18 +53,80 @@ import { SalesService } from './sales.service';
 
 /** Quienes venden */
 const SELLERS = [Role.ADMIN, Role.BRANCH_ADMIN, Role.SELLER];
+const MANAGERS = [Role.ADMIN, Role.BRANCH_ADMIN];
 
 @Controller('customers')
 export class CustomersController {
   constructor(
     private readonly customers: CustomersService,
     private readonly credit: CreditService,
+    private readonly history: CustomerHistoryService,
+    private readonly audit: AuditService,
   ) {}
 
   /** Todos ven y crean clientes; solo los administradores asignan tipos mayoristas */
   @Get()
   findAll(@Query() q: QueryCustomersDto) {
     return this.customers.findAll(q);
+  }
+
+  @Get(':id')
+  findOne(@Param('id', ParseUUIDPipe) id: string) {
+    return this.history.customer(id);
+  }
+
+  /** Historial de compras: Admin (todas las sedes) y Admin Sucursal (la suya) */
+  @Get(':id/purchases')
+  @Roles(...MANAGERS)
+  purchases(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: CustomerHistoryDto,
+  ) {
+    return this.history.purchases(user, id, q);
+  }
+
+  /** Productos que más lleva, por sucursal */
+  @Get(':id/products')
+  @Roles(...MANAGERS)
+  products(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: CustomerHistoryDto,
+  ) {
+    return this.history.products(user, id, q);
+  }
+
+  /** Compras, productos y resumen en Excel */
+  @Get(':id/purchases/export')
+  @Roles(...MANAGERS)
+  async exportPurchases(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: ExportCustomerHistoryDto,
+    @ReqContext() ctx: RequestContext,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const history = await this.history.export(user, id, q);
+    const buffer = await buildCustomerHistoryExcel(history, q.stoppedDays);
+    const slug = normalizeKey(history.customer.name)
+      .replaceAll('Ñ', 'N')
+      .replace(/[^A-Z0-9]+/g, '-')
+      .toLowerCase();
+    const name = `compras-${slug}.xlsx`;
+    await this.audit.logFor(user, ctx, {
+      action: AuditAction.REPORT_EXPORTED,
+      entity: 'Customer',
+      entityId: id,
+      details: { target: name },
+    });
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${name}"`,
+      'Access-Control-Expose-Headers': 'Content-Disposition',
+    });
+    return new StreamableFile(buffer);
   }
 
   @Post()

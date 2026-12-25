@@ -84,13 +84,21 @@ export function documentTools(doc: PDFKit.PDFDocument) {
         });
       };
       const header = () => {
-        doc.rect(left, p.y, width, 20).fill(PDF_BLUE);
-        doc.font('Helvetica-Bold').fontSize(8).fillColor('#fff');
+        doc.font('Helvetica-Bold').fontSize(8);
+        // Un título largo ocupa dos líneas o más
+        const h = Math.max(
+          20,
+          ...cols.map(
+            (c) => doc.heightOfString(c.title, { width: c.w - 10 }) + 10,
+          ),
+        );
+        doc.rect(left, p.y, width, h).fill(PDF_BLUE);
+        doc.fillColor('#fff');
         line(
           cols.map((c) => c.title),
           6,
         );
-        p.y += 20;
+        p.y += h;
       };
       p.ensure(50);
       header();

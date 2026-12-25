@@ -280,6 +280,20 @@ Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (s
 - **Cuentas por cobrar**: `GET /receivables` (sede, búsqueda, vencidos), `GET /receivables/:customerId` (estado de cuenta),
   `GET /receivables/:customerId/pdf` y `GET /receivables/:customerId/payments/:id/pdf`. Admin, Admin Sucursal y Vendedor.
 
+## Historial de compras por cliente
+
+`GET /customers/:id/purchases` (lista paginada y resumen), `/customers/:id/products` (lo que más lleva, por sucursal) y
+`/customers/:id/purchases/export` (Excel). Filtros: `from`, `to`, `locationId`; sin fechas, toda la historia.
+
+- Solo Admin (todas las sedes) y Admin Sucursal (siempre la suya). El Vendedor ve del cliente solo su cuenta.
+- Las anuladas se listan, pero no suman. **Lo devuelto se resta de su compra**, aunque la devolución sea de otro día: así la lista
+  suma igual que el resumen. (En Reportes y Ventas del día la devolución resta el día en que se hizo.)
+- **Frecuencia** (`everyDays`): días entre la primera y la última visita, entre las visitas menos una. Varias compras en un día son
+  una visita; con una sola visita es `null`.
+- **Última compra de un producto**: en esa sucursal y en toda la historia, aunque haya un rango de fechas. Se marca "dejó de comprar"
+  a partir de `stoppedDays` días (30 por defecto; la pantalla deja elegir).
+- Las ventas a CLIENTE GENERAL no tienen cliente: no entran en ningún historial.
+
 ## Cotizaciones
 
 `COT-000001`: precios ofrecidos a un cliente (registrado o con el nombre escrito). **No mueve caja ni stock** y no necesita
@@ -324,6 +338,24 @@ Admin (todas las sedes) y Admin Sucursal (solo la suya, pida lo que pida). Códi
 - **PLUS**: `sales.plus_customer` guarda si el cliente estaba en Precios Plus al comprar. Las ventas anteriores a esa columna
   aparecen en su tipo mayorista.
 - Categoría y marca son las que el producto tiene hoy.
+
+## Productos más vendidos
+
+Admin (todas las sedes) y Admin Sucursal (solo la suya). `src/reports/product-reports.service.ts`.
+
+- `GET /reports/products?from=&to=&locationId=&categoryId=&brandId=&type=&customerId=`: todos los productos con sus piezas, monto y
+  número de ventas en cada sucursal, su stock y su última venta. Los que no se vendieron vienen en cero: son la lista «sin ventas»
+  y permiten buscar cualquiera. La pantalla ordena, busca y pagina sin volver a consultar.
+- `customerId=general` son las ventas a CLIENTE GENERAL. `type` es el tipo de cliente **al comprar**, o `PLUS`.
+- `GET /reports/products/customers`: clientes que compraron en el periodo. `GET /reports/products/:id`: ficha (12 meses hasta `to`,
+  sucursales, presentaciones y clientes).
+- `GET /reports/products/export?format=xlsx|pdf&view=general|locations|customer|customer-locations|unsold&sort=units|net|sales&search=`
+  y `/reports/products/:id/export`. Se auditan como `REPORT_EXPORTED`.
+- **Piezas reales**: cantidad × piezas de la presentación. **Una sola regla** con Reportes de ventas: `saleLines`
+  (`src/reports/sale-lines.ts`). Las anuladas no entran y la devolución resta el día en que se hace, así que los montos coinciden.
+- Una devolución no descuenta del número de ventas. Las ventas no se suman por filas (una venta lleva varios productos): el total son
+  ventas distintas.
+- **Sin ventas**: productos activos con 0 piezas netas en el periodo, primero los que más stock tienen.
 
 ## Compras y proveedores
 

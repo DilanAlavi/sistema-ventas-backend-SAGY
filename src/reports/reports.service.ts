@@ -4,9 +4,27 @@ import { addDays, daysBetween } from '../common/dates';
 import type { AuthUser } from '../common/types/auth-user';
 import { PrismaService } from '../prisma/prisma.service';
 import type { QueryReportDto } from './reports.dto';
+import {
+  PLUS_TYPE,
+  customerType,
+  saleFilters,
+  saleLines,
+  withinDays,
+} from './sale-lines';
 
-export const PLUS_TYPE = 'PLUS';
 const MAX_DAYS = 366;
+
+/** Días del rango, los dos incluidos. Rechaza rangos al revés o de más de un año */
+export function periodDays(q: { from: string; to: string }) {
+  const days = daysBetween(q.from, q.to) + 1;
+  if (days < 1)
+    throw new BadRequestException(
+      'La fecha inicial no puede ser posterior a la final',
+    );
+  if (days > MAX_DAYS)
+    throw new BadRequestException('Elige un rango de hasta un año');
+  return days;
+}
 
 interface Totals {
   sales: number;
@@ -56,14 +74,14 @@ export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
   /** El Admin Sucursal solo ve su sede, pida lo que pida */
-  private scope(actor: AuthUser, locationId?: string) {
+  scope(actor: AuthUser, locationId?: string) {
     return actor.role === Role.ADMIN ? locationId : actor.locationId;
   }
 
   /** Sedes que venden y vendedores que se pueden elegir en los filtros */
   async filters(actor: AuthUser) {
     const id = this.scope(actor);
-    const [locations, sellers] = await Promise.all([
+    const [locations, sellers, lists] = await Promise.all([
       this.prisma.location.findMany({
         where: { id, type: { not: LocationType.WAREHOUSE } },
         select: { id: true, name: true },
@@ -74,8 +92,17 @@ export class ReportsService {
         select: { id: true, username: true, firstName: true, lastName: true },
         orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
       }),
+      this.prisma.priceList.findMany({
+        where: { isActive: true, isSpecial: false },
+        select: { name: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
     ]);
-    return { locations, sellers };
+    return {
+      locations,
+      sellers,
+      types: [...lists.map((l) => l.name), PLUS_TYPE],
+    };
   }
 
   /**
@@ -86,27 +113,16 @@ export class ReportsService {
    * los cuadros cuadren entre sí aunque se venda mientras tanto.
    */
   async sales(actor: AuthUser, q: QueryReportDto) {
-    const days = daysBetween(q.from, q.to) + 1;
-    if (days < 1)
-      throw new BadRequestException(
-        'La fecha inicial no puede ser posterior a la final',
-      );
-    if (days > MAX_DAYS)
-      throw new BadRequestException('Elige un rango de hasta un año');
+    const days = periodDays(q);
     const locationId = this.scope(actor, q.locationId);
 
-    // created_at se guarda en UTC: el día de Bolivia empieza a las 04:00
-    const within = (column: Prisma.Sql) => Prisma.sql`
-      ${column} >= ${q.from}::date + interval '4 hours'
-      AND ${column} < ${addDays(q.to, 1)}::date + interval '4 hours'`;
-    const filters = Prisma.sql`
-      ${locationId ? Prisma.sql`AND s.location_id = ${locationId}::uuid` : Prisma.empty}
-      ${q.sellerId ? Prisma.sql`AND s.seller_id = ${q.sellerId}::uuid` : Prisma.empty}`;
+    const within = (column: Prisma.Sql) => withinDays(column, q.from, q.to);
+    const filters = saleFilters({ locationId, sellerId: q.sellerId });
     const day = (column: Prisma.Sql) =>
       Prisma.sql`to_char(${column} - interval '4 hours', 'YYYY-MM-DD')`;
     const saleDate = Prisma.sql`s.created_at`;
     const returnDate = Prisma.sql`r.created_at`;
-    const type = Prisma.sql`CASE WHEN s.plus_customer THEN ${PLUS_TYPE} ELSE s.price_list_name END`;
+    const type = customerType;
 
     const moves = this.prisma.$queryRaw<MoveRow[]>`
       WITH moves AS (
@@ -139,17 +155,7 @@ export class ReportsService {
 
     const items = this.prisma.$queryRaw<ItemRow[]>`
       WITH lines AS (
-        SELECT i.product_id, i.quantity * i.units AS units, i.subtotal AS amount
-        FROM sales s
-        JOIN sale_items i ON i.sale_id = s.id
-        WHERE s.status = 'COMPLETED' AND ${within(saleDate)} ${filters}
-        UNION ALL
-        SELECT i.product_id, -ri.quantity * i.units, -ri.subtotal
-        FROM sale_returns r
-        JOIN sales s ON s.id = r.sale_id
-        JOIN sale_return_items ri ON ri.return_id = r.id
-        JOIN sale_items i ON i.id = ri.sale_item_id
-        WHERE ${within(returnDate)} ${filters}
+        ${saleLines({ from: q.from, to: q.to, locationId, sellerId: q.sellerId })}
       )
       SELECT GROUPING(c.name, b.name) AS g, c.name AS category, b.name AS brand,
              sum(l.units)::int AS units, sum(l.amount) AS net

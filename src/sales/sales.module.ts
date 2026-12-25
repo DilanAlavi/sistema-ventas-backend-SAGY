@@ -3,6 +3,7 @@ import { CashModule } from '../cash/cash.module';
 import { FilesModule } from '../files/files.module';
 import { PricesModule } from '../prices/prices.module';
 import { CreditService } from './credit.service';
+import { CustomerHistoryService } from './customer-history.service';
 import { CustomersService } from './customers.service';
 import { CustomersController, SalesController } from './sales.controller';
 import { ReceivablesController } from './receivables.controller';
@@ -15,6 +16,7 @@ import { SalesService } from './sales.service';
   controllers: [CustomersController, SalesController, ReceivablesController],
   providers: [
     CustomersService,
+    CustomerHistoryService,
     SalesService,
     SalePricingService,
     ReturnsService,
