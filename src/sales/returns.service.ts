@@ -14,9 +14,10 @@ import { toCents } from '../prices/pricing';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { CreateSaleReturnDto } from './dto/sales.dto';
-import { SalesService, saleNumber } from './sales.service';
-
-export const returnNumber = (n: number) => `DEV-${String(n).padStart(6, '0')}`;
+import { splitReturn } from './credit-math';
+import { CreditService } from './credit.service';
+import { returnNumber, saleNumber } from './numbers';
+import { SalesService } from './sales.service';
 
 @Injectable()
 export class ReturnsService {
@@ -26,6 +27,7 @@ export class ReturnsService {
     private readonly sales: SalesService,
     private readonly cash: CashService,
     private readonly settings: SettingsService,
+    private readonly credit: CreditService,
   ) {}
 
   /** Devuelve parte de una venta, al precio al que se vendió. La venta no se modifica. */
@@ -55,6 +57,8 @@ export class ReturnsService {
 
     const trackStock = await this.settings.get('deductStockOnSale');
     const created = await this.prisma.$transaction(async (tx) => {
+      if (sale.creditAmount.gt(0))
+        await this.credit.lockAccount(tx, sale.customerId!);
       // Bloquea la venta: dos devoluciones a la vez no pueden pasarse de lo vendido
       const [locked] = await tx.$queryRaw<{ status: string }[]>`
         SELECT "status"::text AS "status" FROM "sales"
@@ -99,7 +103,15 @@ export class ReturnsService {
         );
       }
 
-      const { session } = await this.cash.refundSession(tx, actor, sale);
+      // En una venta a crédito baja primero la deuda; solo el resto es efectivo
+      let debt = 0;
+      if (sale.creditAmount.gt(0)) {
+        debt = await this.credit.saleDebt(tx, saleId);
+      }
+      const split = splitReturn(totalCents, debt);
+      const session = split.cash
+        ? (await this.cash.refundSession(tx, actor, sale)).session
+        : null;
       // Vuelve al stock si se controla el inventario, o si esa venta lo había descontado
       const stockReturned = trackStock || sale.stockDeducted;
       const ret = await tx.saleReturn.create({
@@ -107,19 +119,20 @@ export class ReturnsService {
           saleId,
           locationId: sale.locationId,
           userId: actor.id,
-          cashSessionId: session.id,
+          cashSessionId: session?.id ?? null,
           reason: dto.reason,
           total: totalCents / 100,
+          creditAmount: split.credit / 100,
           stockReturned,
           items: { createMany: { data: lines } },
         },
       });
       const label = `DEVOLUCIÓN ${returnNumber(ret.number)} DE ${saleNumber(sale.number)}`;
-      if (totalCents > 0) {
+      if (session) {
         await this.cash.addRefund(tx, actor, {
           sessionId: session.id,
           saleId,
-          amount: totalCents / 100,
+          amount: split.cash / 100,
           reason: label,
         });
       }
@@ -141,7 +154,7 @@ export class ReturnsService {
         }
         await tx.stockMovement.createMany({ data: movements });
       }
-      return { ...ret, cash: cashNumber(session.number) };
+      return { ...ret, split, cash: session && cashNumber(session.number) };
     }, TX_OPTIONS);
 
     await this.audit.logFor(actor, ctx, {
@@ -153,7 +166,10 @@ export class ReturnsService {
         sale: saleNumber(sale.number),
         total: created.total.toFixed(2),
         reason: dto.reason,
-        cash: created.cash,
+        ...(created.cash ? { cash: created.cash } : {}),
+        ...(created.split.credit
+          ? { debtReduced: (created.split.credit / 100).toFixed(2) }
+          : {}),
         items: [...wanted].map(([id, quantity]) => {
           const i = itemById.get(id)!;
           return `${quantity} ${i.presentationName} ${i.productCode}`;
@@ -163,6 +179,9 @@ export class ReturnsService {
     return {
       returnId: created.id,
       returnNumber: created.number,
+      /** Efectivo a entregar y lo que bajó de la deuda */
+      cashAmount: (created.split.cash / 100).toFixed(2),
+      creditAmount: (created.split.credit / 100).toFixed(2),
       sale: await this.sales.findOne(actor, saleId),
     };
   }

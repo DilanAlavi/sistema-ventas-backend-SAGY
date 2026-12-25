@@ -127,6 +127,21 @@ export class CreateSaleDto {
   @Min(0)
   @Max(10_000_000)
   paid: number;
+
+  /** Parte a crédito (todo o una parte). Sin enviar: venta al contado */
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Monto a crédito no válido' })
+  @Min(0)
+  @Max(10_000_000)
+  credit?: number;
+
+  /** Nota del Admin para autorizar pese al límite o a deudas vencidas */
+  @TrimUpper()
+  @IsOptional()
+  @IsString()
+  @MaxLength(250)
+  creditNote?: string | null;
 }
 
 export class CancelSaleDto {

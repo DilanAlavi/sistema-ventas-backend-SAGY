@@ -75,14 +75,15 @@ model Location {
   priceZoneId String?      @map("price_zone_id") @db.Uuid
   priceZone   PriceZone?   @relation(fields: [priceZoneId], references: [id])
 
-  users          User[]
-  stockLevels    StockLevel[]
-  stockMovements StockMovement[]
-  transfersOut   Transfer[]      @relation("TransferOrigin")
-  sales          Sale[]
-  cashSessions   CashSession[]
-  saleReturns    SaleReturn[]
-  transfersIn    Transfer[]      @relation("TransferDestination")
+  users            User[]
+  stockLevels      StockLevel[]
+  stockMovements   StockMovement[]
+  transfersOut     Transfer[]        @relation("TransferOrigin")
+  sales            Sale[]
+  cashSessions     CashSession[]
+  saleReturns      SaleReturn[]
+  customerPayments CustomerPayment[]
+  transfersIn      Transfer[]        @relation("TransferDestination")
 
   @@map("locations")
 }
@@ -114,20 +115,22 @@ model User {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  location         Location        @relation(fields: [locationId], references: [id])
-  createdBy        User?           @relation("UserCreatedBy", fields: [createdById], references: [id])
-  createdUsers     User[]          @relation("UserCreatedBy")
-  createdProducts  Product[]       @relation("ProductCreatedBy")
+  location         Location          @relation(fields: [locationId], references: [id])
+  createdBy        User?             @relation("UserCreatedBy", fields: [createdById], references: [id])
+  createdUsers     User[]            @relation("UserCreatedBy")
+  createdProducts  Product[]         @relation("ProductCreatedBy")
   stockMovements   StockMovement[]
-  transfersSent    Transfer[]      @relation("TransferCreatedBy")
-  transfersClosed  Transfer[]      @relation("TransferClosedBy")
+  transfersSent    Transfer[]        @relation("TransferCreatedBy")
+  transfersClosed  Transfer[]        @relation("TransferClosedBy")
   priceChanges     PriceHistory[]
-  salesMade        Sale[]          @relation("SaleSeller")
-  salesCancelled   Sale[]          @relation("SaleCancelledBy")
+  salesMade        Sale[]            @relation("SaleSeller")
+  salesCancelled   Sale[]            @relation("SaleCancelledBy")
   customersCreated Customer[]
-  cashSessions     CashSession[]   @relation("CashSessionUser")
-  cashNotes        CashSession[]   @relation("CashSessionAdminNote")
+  cashSessions     CashSession[]     @relation("CashSessionUser")
+  cashNotes        CashSession[]     @relation("CashSessionAdminNote")
   saleReturns      SaleReturn[]
+  customerPayments CustomerPayment[]
+  authorizedCredit Sale[]            @relation("SaleCreditAuthorizedBy")
   cashMovements    CashMovement[]
   sessions         UserSession[]
   auditLogs        AuditLog[]
@@ -558,10 +561,15 @@ model Customer {
   priceListId    String   @map("price_list_id") @db.Uuid
   searchText     String   @map("search_text")
   isActive       Boolean  @default(true) @map("is_active")
+  /// Crédito: solo lo cambia el Admin
+  creditEnabled  Boolean  @default(false) @map("credit_enabled")
+  creditLimit    Decimal  @default(0) @map("credit_limit") @db.Decimal(12, 2)
+  creditDays     Int      @default(0) @map("credit_days")
   createdById    String?  @map("created_by_id") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
+  payments   CustomerPayment[]
   priceList  PriceList           @relation(fields: [priceListId], references: [id])
   createdBy  User?               @relation(fields: [createdById], references: [id])
   sales      Sale[]
@@ -625,43 +633,54 @@ enum PaymentMethod {
 
 /// Venta (VTA-000001). Guarda una "foto" de los datos al momento de vender.
 model Sale {
-  id               String        @id @default(uuid()) @db.Uuid
-  number           Int           @unique @default(autoincrement())
-  locationId       String        @map("location_id") @db.Uuid
-  zoneName         String        @map("zone_name")
-  customerId       String?       @map("customer_id") @db.Uuid
-  customerName     String        @map("customer_name")
-  customerDocument String?       @map("customer_document")
-  priceListName    String        @map("price_list_name")
-  sellerId         String        @map("seller_id") @db.Uuid
-  total            Decimal       @db.Decimal(12, 2)
-  paid             Decimal       @db.Decimal(12, 2)
-  change           Decimal       @db.Decimal(12, 2)
-  paymentMethod    PaymentMethod @default(CASH) @map("payment_method")
-  status           SaleStatus    @default(COMPLETED)
+  id                   String        @id @default(uuid()) @db.Uuid
+  number               Int           @unique @default(autoincrement())
+  locationId           String        @map("location_id") @db.Uuid
+  zoneName             String        @map("zone_name")
+  customerId           String?       @map("customer_id") @db.Uuid
+  customerName         String        @map("customer_name")
+  customerDocument     String?       @map("customer_document")
+  priceListName        String        @map("price_list_name")
+  sellerId             String        @map("seller_id") @db.Uuid
+  total                Decimal       @db.Decimal(12, 2)
+  paid                 Decimal       @db.Decimal(12, 2)
+  change               Decimal       @db.Decimal(12, 2)
+  /// Parte de la venta pagada en efectivo. La calcula la base de datos: total - crédito
+  cashAmount           Decimal? @default(dbgenerated("(total - credit_amount)")) @map("cash_amount") @db.Decimal(12, 2)
+  /// Parte a crédito (0: venta al contado)
+  creditAmount         Decimal       @default(0) @map("credit_amount") @db.Decimal(12, 2)
+  dueDate              DateTime?     @map("due_date") @db.Date
+  /// Admin que autorizó el crédito pese al límite o a deudas vencidas, y su nota
+  creditAuthorizedById String?       @map("credit_authorized_by_id") @db.Uuid
+  creditNote           String?       @map("credit_note")
+  paymentMethod        PaymentMethod @default(CASH) @map("payment_method")
+  status               SaleStatus    @default(COMPLETED)
   /// true si al vender se descontó stock (configuración)
-  stockDeducted    Boolean       @default(false) @map("stock_deducted")
-  cancelledById    String?       @map("cancelled_by_id") @db.Uuid
-  cancelledAt      DateTime?     @map("cancelled_at")
-  cancelReason     String?       @map("cancel_reason")
+  stockDeducted        Boolean       @default(false) @map("stock_deducted")
+  cancelledById        String?       @map("cancelled_by_id") @db.Uuid
+  cancelledAt          DateTime?     @map("cancelled_at")
+  cancelReason         String?       @map("cancel_reason")
   /// Turno de caja donde se cobró (null: ventas anteriores al módulo de caja)
-  cashSessionId    String?       @map("cash_session_id") @db.Uuid
-  createdAt        DateTime      @default(now()) @map("created_at")
+  cashSessionId        String?       @map("cash_session_id") @db.Uuid
+  createdAt            DateTime      @default(now()) @map("created_at")
 
-  location      Location        @relation(fields: [locationId], references: [id])
-  customer      Customer?       @relation(fields: [customerId], references: [id])
-  seller        User            @relation("SaleSeller", fields: [sellerId], references: [id])
-  cancelledBy   User?           @relation("SaleCancelledBy", fields: [cancelledById], references: [id])
-  cashSession   CashSession?    @relation(fields: [cashSessionId], references: [id], onDelete: Restrict)
-  items         SaleItem[]
-  movements     StockMovement[]
-  cashMovements CashMovement[]
-  returns       SaleReturn[]
+  location           Location                    @relation(fields: [locationId], references: [id])
+  customer           Customer?                   @relation(fields: [customerId], references: [id])
+  seller             User                        @relation("SaleSeller", fields: [sellerId], references: [id])
+  cancelledBy        User?                       @relation("SaleCancelledBy", fields: [cancelledById], references: [id])
+  cashSession        CashSession?                @relation(fields: [cashSessionId], references: [id], onDelete: Restrict)
+  items              SaleItem[]
+  movements          StockMovement[]
+  cashMovements      CashMovement[]
+  returns            SaleReturn[]
+  creditAuthorizedBy User?                       @relation("SaleCreditAuthorizedBy", fields: [creditAuthorizedById], references: [id])
+  payments           CustomerPaymentAllocation[]
 
   @@index([locationId, createdAt])
   @@index([sellerId, createdAt])
   @@index([createdAt])
   @@index([cashSessionId])
+  @@index([customerId, createdAt])
   @@map("sales")
 }
 
@@ -696,10 +715,12 @@ model SaleReturn {
   saleId        String   @map("sale_id") @db.Uuid
   locationId    String   @map("location_id") @db.Uuid
   userId        String   @map("user_id") @db.Uuid
-  /// Caja de donde salió el efectivo
-  cashSessionId String   @map("cash_session_id") @db.Uuid
+  /// Caja de donde salió el efectivo (null: solo bajó la deuda)
+  cashSessionId String?  @map("cash_session_id") @db.Uuid
   reason        String
   total         Decimal  @db.Decimal(12, 2)
+  /// Parte que bajó la deuda de la venta a crédito (el resto se devolvió en efectivo)
+  creditAmount  Decimal  @default(0) @map("credit_amount") @db.Decimal(12, 2)
   /// true si la mercadería volvió al stock
   stockReturned Boolean  @default(false) @map("stock_returned")
   createdAt     DateTime @default(now()) @map("created_at")
@@ -707,7 +728,7 @@ model SaleReturn {
   sale        Sale             @relation(fields: [saleId], references: [id])
   location    Location         @relation(fields: [locationId], references: [id])
   user        User             @relation(fields: [userId], references: [id])
-  cashSession CashSession      @relation(fields: [cashSessionId], references: [id])
+  cashSession CashSession?     @relation(fields: [cashSessionId], references: [id], onDelete: Restrict)
   items       SaleReturnItem[]
 
   @@index([saleId])
@@ -732,6 +753,46 @@ model SaleReturnItem {
   @@unique([returnId, saleItemId])
   @@index([saleItemId])
   @@map("sale_return_items")
+}
+
+/// Abono en efectivo de un cliente a su deuda (REC-000001). Inmutable.
+model CustomerPayment {
+  id            String   @id @default(uuid()) @db.Uuid
+  number        Int      @unique @default(autoincrement())
+  customerId    String   @map("customer_id") @db.Uuid
+  amount        Decimal  @db.Decimal(12, 2)
+  /// Lo que quedó debiendo el cliente después de este abono
+  balanceAfter  Decimal  @map("balance_after") @db.Decimal(12, 2)
+  userId        String   @map("user_id") @db.Uuid
+  locationId    String   @map("location_id") @db.Uuid
+  cashSessionId String   @map("cash_session_id") @db.Uuid
+  note          String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  customer    Customer                    @relation(fields: [customerId], references: [id])
+  user        User                        @relation(fields: [userId], references: [id])
+  location    Location                    @relation(fields: [locationId], references: [id])
+  cashSession CashSession                 @relation(fields: [cashSessionId], references: [id])
+  allocations CustomerPaymentAllocation[]
+
+  @@index([customerId, createdAt])
+  @@index([cashSessionId])
+  @@map("customer_payments")
+}
+
+/// A qué ventas se aplicó cada abono (uno puede cubrir varias)
+model CustomerPaymentAllocation {
+  id        String  @id @default(uuid()) @db.Uuid
+  paymentId String  @map("payment_id") @db.Uuid
+  saleId    String  @map("sale_id") @db.Uuid
+  amount    Decimal @db.Decimal(12, 2)
+
+  payment CustomerPayment @relation(fields: [paymentId], references: [id])
+  sale    Sale            @relation(fields: [saleId], references: [id])
+
+  @@unique([paymentId, saleId])
+  @@index([saleId])
+  @@map("customer_payment_allocations")
 }
 
 /// Configuración general (clave → valor)
@@ -779,12 +840,13 @@ model CashSession {
   adminNoteById  String?           @map("admin_note_by_id") @db.Uuid
   adminNoteAt    DateTime?         @map("admin_note_at")
 
-  location    Location       @relation(fields: [locationId], references: [id])
-  user        User           @relation("CashSessionUser", fields: [userId], references: [id])
-  adminNoteBy User?          @relation("CashSessionAdminNote", fields: [adminNoteById], references: [id])
-  sales       Sale[]
-  movements   CashMovement[]
-  saleReturns SaleReturn[]
+  location         Location          @relation(fields: [locationId], references: [id])
+  user             User              @relation("CashSessionUser", fields: [userId], references: [id])
+  adminNoteBy      User?             @relation("CashSessionAdminNote", fields: [adminNoteById], references: [id])
+  sales            Sale[]
+  movements        CashMovement[]
+  saleReturns      SaleReturn[]
+  customerPayments CustomerPayment[]
 
   @@index([locationId, openedAt])
   @@index([userId, openedAt])

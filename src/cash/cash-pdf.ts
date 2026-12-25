@@ -137,7 +137,7 @@ export function buildCashPdf(
     // ─── Resumen ───
     title('Resumen del turno (Bs)');
     row('Monto inicial', money(session.openingAmount));
-    row(`+ Ventas (${s.salesCount})`, money(s.salesTotal));
+    row(`+ Ventas en efectivo (${s.salesCount} ventas)`, money(s.salesTotal));
     row('- Devoluciones', money(s.refunds));
     row('+ Cobros de crédito', money(s.creditPayments));
     row('+ Entradas de efectivo', money(s.income));
@@ -156,13 +156,16 @@ export function buildCashPdf(
     y += 6;
     ensure(20);
     doc.font('Helvetica').fontSize(9).fillColor('#64748b');
-    doc.text(
+    const info2 = [
       `Ventas anuladas en el turno: ${s.cancelledCount} (Bs ${money(s.cancelledTotal)}). No suman al efectivo esperado.`,
-      left,
-      y,
-      { width },
-    );
-    y += 24;
+      ...(Number(s.creditSales ?? 0) > 0
+        ? [
+            `Vendido a crédito: Bs ${money(s.creditSales!)}. No entra al cajón hasta que el cliente abona.`,
+          ]
+        : []),
+    ].join('\n');
+    doc.text(info2, left, y, { width });
+    y = doc.y + 14;
 
     // ─── Movimientos ───
     if (session.movements.length) {

@@ -33,7 +33,10 @@ type Db = PrismaService | Prisma.TransactionClient;
 /** Resumen del turno (montos como texto con 2 decimales, igual que el resto de la API) */
 export type CashSummary = {
   salesCount: number;
+  /** Efectivo cobrado en ventas (sin la parte a crédito) */
   salesTotal: string;
+  /** Vendido a crédito: no entra al cajón. Falta en turnos cerrados antes del crédito */
+  creditSales?: string;
   cancelledCount: number;
   cancelledTotal: string;
   refunds: string;
@@ -98,6 +101,8 @@ export class CashService {
    * - Si su turno sigue abierto, la venta deja de sumar en ese turno.
    * - Si su turno ya cerró (o es anterior al módulo), el arqueo cerrado no cambia:
    *   el efectivo sale de la caja abierta de quien anula, como devolución.
+   * - Lo abonado después a una venta a crédito siempre se devuelve como movimiento.
+   * - Si el cliente no pagó nada, no interviene ninguna caja.
    */
   async refundCancelledSale(
     tx: Prisma.TransactionClient,
@@ -106,20 +111,26 @@ export class CashService {
       id: string;
       cashSessionId: string | null;
       total: Prisma.Decimal;
+      creditAmount: Prisma.Decimal;
       location: { id: string; name: string };
     },
     label: string,
+    /** Abonos recibidos por esa venta, en centavos */
+    collected = 0,
   ) {
+    const cash = cents(sale.total) - cents(sale.creditAmount);
+    if (cash + collected === 0) return;
     const { session, isSaleSession } = await this.refundSession(
       tx,
       actor,
       sale,
     );
-    if (isSaleSession || cents(sale.total) === 0) return;
+    const refund = (isSaleSession ? 0 : cash) + collected;
+    if (refund === 0) return;
     await this.addRefund(tx, actor, {
       sessionId: session.id,
       saleId: sale.id,
-      amount: sale.total,
+      amount: refund / 100,
       reason: `${label} ANULADA`,
     });
     return cashNumber(session.number);
@@ -153,6 +164,34 @@ export class CashService {
       'La caja de esa venta ya se cerró. Abre tu caja: el efectivo devuelto saldrá de ella.',
     );
     return { session, isSaleSession: false };
+  }
+
+  /** Caja abierta del usuario, sea cual sea su sede */
+  async requireAnyOpen(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    message: string,
+  ) {
+    const session = await this.lockOpen(tx, userId);
+    if (!session) throw noOpenCash(message);
+    return session;
+  }
+
+  /** Abono de un cliente: entra al cajón */
+  addCreditPayment(
+    tx: Prisma.TransactionClient,
+    actor: AuthUser,
+    p: { sessionId: string; amount: number; reason: string },
+  ) {
+    return tx.cashMovement.create({
+      data: {
+        cashSessionId: p.sessionId,
+        type: CashMovementType.CREDIT_PAYMENT,
+        amount: p.amount,
+        reason: p.reason,
+        userId: actor.id,
+      },
+    });
   }
 
   addRefund(
@@ -333,7 +372,7 @@ export class CashService {
       db.sale.groupBy({
         by: ['status'],
         where: { cashSessionId: s.id, paymentMethod: PaymentMethod.CASH },
-        _sum: { total: true },
+        _sum: { total: true, creditAmount: true },
         _count: { _all: true },
       }),
       db.cashMovement.groupBy({
@@ -347,9 +386,11 @@ export class CashService {
     const moved = (type: CashMovementType) =>
       cents(movements.find((m) => m.type === type)?._sum.amount);
 
+    const creditSales = cents(completed?._sum.creditAmount);
     const totals = {
       opening: cents(s.openingAmount),
-      sales: cents(completed?._sum.total),
+      // A crédito no entra efectivo
+      sales: cents(completed?._sum.total) - creditSales,
       refunds: moved(CashMovementType.REFUND),
       creditPayments: moved(CashMovementType.CREDIT_PAYMENT),
       income: moved(CashMovementType.INCOME),
@@ -358,6 +399,7 @@ export class CashService {
     return {
       salesCount: completed?._count._all ?? 0,
       salesTotal: amount(totals.sales),
+      creditSales: amount(creditSales),
       cancelledCount: cancelled?._count._all ?? 0,
       cancelledTotal: amount(cents(cancelled?._sum.total)),
       refunds: amount(totals.refunds),

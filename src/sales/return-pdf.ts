@@ -7,8 +7,7 @@ import {
   drawHeader,
   money,
 } from '../common/pdf';
-import { returnNumber } from './returns.service';
-import { saleNumber } from './sales.service';
+import { returnNumber, saleNumber } from './numbers';
 
 interface PdfSale {
   number: number;
@@ -23,6 +22,7 @@ interface PdfReturn {
   createdAt: Date;
   reason: string;
   total: Amount;
+  creditAmount: Amount;
   user: { firstName: string; lastName: string };
   items: {
     quantity: number;
@@ -166,7 +166,20 @@ export function buildReturnPdf(
       width,
       align: 'right',
     });
-    y += 28;
+    y += 22;
+    const credit = Number(ret.creditAmount.toString());
+    const cash = Number(ret.total.toString()) - credit;
+    doc.font('Helvetica').fontSize(10).fillColor('#111');
+    if (credit > 0) {
+      doc.text(
+        `Descontado de su deuda: Bs ${money(credit)}\nEntregado en efectivo: Bs ${money(cash)}`,
+        left,
+        y,
+        { width, align: 'right', lineGap: 3 },
+      );
+      y = doc.y;
+    }
+    y += 6;
     doc.font('Helvetica').fontSize(9).fillColor('#444');
     doc.text(`Motivo: ${ret.reason}`, left, y, { width });
     doc.text(
@@ -179,7 +192,7 @@ export function buildReturnPdf(
     // ─── Firmas ───
     y = doc.y + 55;
     for (const [lx, label] of [
-      [left + 30, 'Entregué el efectivo'],
+      [left + 30, cash > 0 ? 'Entregué el efectivo' : 'Entregado por'],
       [right - 220, 'Recibí conforme (cliente)'],
     ] as [number, string][]) {
       doc

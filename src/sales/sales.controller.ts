@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   Res,
   StreamableFile,
@@ -31,17 +32,23 @@ import {
   QuerySalesDto,
   UpdateCustomerDto,
 } from './dto/sales.dto';
-import { ReturnsService, returnNumber } from './returns.service';
+import { CreditService } from './credit.service';
+import { UpdateCreditDto } from './dto/credit.dto';
+import { returnNumber, saleNumber } from './numbers';
+import { ReturnsService } from './returns.service';
 import { buildReturnPdf } from './return-pdf';
 import { buildSalePdf } from './sale-pdf';
-import { SalesService, saleNumber } from './sales.service';
+import { SalesService } from './sales.service';
 
 /** Quienes venden */
 const SELLERS = [Role.ADMIN, Role.BRANCH_ADMIN, Role.SELLER];
 
 @Controller('customers')
 export class CustomersController {
-  constructor(private readonly customers: CustomersService) {}
+  constructor(
+    private readonly customers: CustomersService,
+    private readonly credit: CreditService,
+  ) {}
 
   /** Todos ven y crean clientes; solo los administradores asignan tipos mayoristas */
   @Get()
@@ -66,6 +73,18 @@ export class CustomersController {
     @ReqContext() ctx: RequestContext,
   ) {
     return this.customers.update(user, id, dto, ctx);
+  }
+
+  /** Crédito del cliente: habilitar, límite y plazo */
+  @Put(':id/credit')
+  @Roles(Role.ADMIN)
+  updateCredit(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateCreditDto,
+    @ReqContext() ctx: RequestContext,
+  ) {
+    return this.credit.updateTerms(user, id, dto, ctx);
   }
 }
 

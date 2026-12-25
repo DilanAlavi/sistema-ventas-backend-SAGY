@@ -15,6 +15,7 @@ import {
 import { AuditAction } from '../audit/audit-actions';
 import { AuditService } from '../audit/audit.service';
 import { CashService } from '../cash/cash.service';
+import { boliviaToday, dayOf } from '../common/dates';
 import { paginate } from '../common/dto/pagination.dto';
 import { normalizeKey } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
@@ -25,6 +26,8 @@ import { PlusService } from '../prices/plus.service';
 import { PricesService } from '../prices/prices.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import { CreditService } from './credit.service';
+import { saleNumber } from './numbers';
 import {
   CancelSaleDto,
   CatalogQueryDto,
@@ -32,7 +35,6 @@ import {
   QuerySalesDto,
 } from './dto/sales.dto';
 
-export const saleNumber = (n: number) => `VTA-${String(n).padStart(6, '0')}`;
 export const GENERIC_CUSTOMER = 'CLIENTE GENERAL';
 
 const userSelect = {
@@ -50,8 +52,7 @@ const sumTotals = (rows: { total: Prisma.Decimal }[]) =>
 
 /** Rango de un día en hora de Bolivia (UTC-4) */
 function boliviaDay(date?: string) {
-  const day =
-    date ?? new Date(Date.now() - 4 * 3600_000).toISOString().slice(0, 10);
+  const day = date ?? boliviaToday();
   return {
     day,
     gte: new Date(`${day}T00:00:00-04:00`),
@@ -69,6 +70,7 @@ const saleInclude = {
   location: { select: { id: true, code: true, name: true, type: true } },
   seller: { select: userSelect },
   cancelledBy: { select: userSelect },
+  creditAuthorizedBy: { select: userSelect },
   returns: {
     orderBy: { number: 'asc' },
     include: {
@@ -99,6 +101,7 @@ export class SalesService {
     private readonly settings: SettingsService,
     private readonly plus: PlusService,
     private readonly cash: CashService,
+    private readonly credit: CreditService,
   ) {}
 
   // ───────────────────────────── Sede y precios ─────────────────────────────
@@ -425,14 +428,33 @@ export class SalesService {
     }
 
     const paidCents = Math.round(dto.paid * 100);
-    if (paidCents < totalCents) {
+    const creditCents = Math.round((dto.credit ?? 0) * 100);
+    if (creditCents > totalCents)
       throw new BadRequestException(
-        `El monto recibido (Bs ${(paidCents / 100).toFixed(2)}) no alcanza el total (Bs ${(totalCents / 100).toFixed(2)})`,
+        `El monto a crédito supera el total (Bs ${(totalCents / 100).toFixed(2)})`,
+      );
+    if (creditCents && !customer)
+      throw new BadRequestException(
+        `No se vende a crédito a ${GENERIC_CUSTOMER}: elige un cliente`,
+      );
+    const cashCents = totalCents - creditCents;
+    if (paidCents < cashCents) {
+      throw new BadRequestException(
+        `El monto recibido (Bs ${(paidCents / 100).toFixed(2)}) no alcanza ${creditCents ? 'la parte en efectivo' : 'el total'} (Bs ${(cashCents / 100).toFixed(2)})`,
       );
     }
 
     const deduct = await this.settings.get('deductStockOnSale');
     const sale = await this.prisma.$transaction(async (tx) => {
+      const creditTerms = creditCents
+        ? await this.credit.authorize(
+            tx,
+            actor,
+            customer!.id,
+            creditCents,
+            dto.creditNote,
+          )
+        : {};
       const cashSession = await this.cash.requireOpen(tx, actor.id, location);
       const created = await tx.sale.create({
         data: {
@@ -446,7 +468,9 @@ export class SalesService {
           sellerId: actor.id,
           total: totalCents / 100,
           paid: paidCents / 100,
-          change: (paidCents - totalCents) / 100,
+          change: (paidCents - cashCents) / 100,
+          creditAmount: creditCents / 100,
+          ...creditTerms,
           stockDeducted: deduct,
           items: { create: lines },
         },
@@ -499,6 +523,21 @@ export class SalesService {
         items: lines.length,
       },
     });
+    if (creditCents) {
+      await this.audit.logFor(actor, ctx, {
+        action: AuditAction.CREDIT_SALE,
+        entity: 'Sale',
+        entityId: sale.id,
+        details: {
+          target: sale.customerName,
+          sale: saleNumber(sale.number),
+          credit: (creditCents / 100).toFixed(2),
+          cash: (cashCents / 100).toFixed(2),
+          dueDate: dayOf(sale.dueDate!),
+          ...(sale.creditNote ? { authorizedNote: sale.creditNote } : {}),
+        },
+      });
+    }
     return this.present(actor, sale.id);
   }
 
@@ -539,9 +578,14 @@ export class SalesService {
       (actor.role === Role.ADMIN ||
         (actor.role === Role.BRANCH_ADMIN &&
           sale.locationId === actor.locationId));
+    const creditBalance = sale.creditAmount.gt(0)
+      ? await this.credit.saleDebt(this.prisma, id)
+      : 0;
     return {
       ...sale,
       items,
+      /** Lo que falta pagar de la parte a crédito */
+      creditBalance: (creditBalance / 100).toFixed(2),
       returnedTotal: sumTotals(sale.returns),
       // Con devoluciones ya no se anula: se devuelve lo que falta
       canCancel: manages && sale.returns.length === 0,
@@ -596,7 +640,7 @@ export class SalesService {
         this.prisma.sale.count({ where }),
         this.prisma.sale.aggregate({
           where: completedWhere,
-          _sum: { total: true },
+          _sum: { total: true, creditAmount: true },
           _count: true,
         }),
         this.prisma.sale.count({
@@ -651,6 +695,10 @@ export class SalesService {
       summary: {
         completedCount: completed._count,
         completedTotal: soldTotal.toFixed(2),
+        /** De lo vendido, cuánto fue a crédito */
+        creditTotal: (
+          completed._sum.creditAmount ?? new Prisma.Decimal(0)
+        ).toFixed(2),
         returnsCount: returns.length,
         returnsTotal,
         /** Vendido menos devuelto */
@@ -686,6 +734,8 @@ export class SalesService {
     }
 
     const refundedFrom = await this.prisma.$transaction(async (tx) => {
+      const onCredit = sale.creditAmount.gt(0);
+      if (onCredit) await this.credit.lockAccount(tx, sale.customerId!);
       // Bloquea la venta: no se anula y se devuelve a la vez
       await tx.$queryRaw`SELECT "id" FROM "sales" WHERE "id" = ${id}::uuid FOR UPDATE`;
       if (await tx.saleReturn.count({ where: { saleId: id } }))
@@ -695,6 +745,7 @@ export class SalesService {
         actor,
         sale,
         `VENTA ${saleNumber(sale.number)}`,
+        onCredit ? await this.credit.paidOnSale(tx, id) : 0,
       );
       const result = await tx.sale.updateMany({
         where: { id, status: SaleStatus.COMPLETED },
@@ -746,6 +797,7 @@ export class SalesService {
         total: sale.total.toFixed(2),
         reason: dto.reason,
         ...(refundedFrom ? { refundedFrom } : {}),
+        ...(sale.creditAmount.gt(0) ? { voidedDebt: sale.creditBalance } : {}),
       },
     });
     return this.findOne(actor, id);

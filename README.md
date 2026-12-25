@@ -265,6 +265,21 @@ Lógica de cálculo: `src/prices/pricing.ts` (la misma en el frontend: `src/lib/
 
 Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (su sede).
 
+## Ventas a crédito y cobranza
+
+- **Crédito del cliente** (`PUT /customers/:id/credit`, solo Admin): `creditEnabled`, `creditLimit` (Bs) y `creditDays`.
+- **Vender a crédito**: `POST /sales` con `credit` (todo o una parte; el resto en efectivo en `paid`). La venta guarda
+  `creditAmount`, `cashAmount` (columna calculada por la base de datos) y `dueDate`.
+  - No a CLIENTE GENERAL ni a clientes sin crédito habilitado.
+  - Se bloquea (`409 CREDIT_BLOCKED`) si supera el límite o si hay deudas vencidas. El Admin puede hacerla con `creditNote`.
+- **Saldo de una venta** = crédito − abonos aplicados − devoluciones que bajaron la deuda. Siempre se calcula, no se guarda.
+- **Abonos** (`POST /receivables/:customerId/payments`): en efectivo, entran en la caja abierta de quien cobra. Se aplican a
+  la deuda más antigua, o a `saleId`. No pueden superar lo que debe. Son inmutables y se numeran `REC-000001`.
+- **Devolución** de una venta a crédito: baja primero la deuda de esa venta; solo el resto se entrega en efectivo.
+- **Anular** una venta a crédito anula su deuda; si ya tenía abonos, ese efectivo sale de la caja.
+- **Cuentas por cobrar**: `GET /receivables` (sede, búsqueda, vencidos), `GET /receivables/:customerId` (estado de cuenta),
+  `GET /receivables/:customerId/pdf` y `GET /receivables/:customerId/payments/:id/pdf`. Admin, Admin Sucursal y Vendedor.
+
 ## Módulo de Caja (arqueo)
 
 - Cada usuario que vende abre su **turno de caja** (`cash_sessions`) con el efectivo inicial.
@@ -276,7 +291,7 @@ Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (s
 - **Una caja cerrada no se reabre** ni cambia (trigger): el Admin solo puede dejarle una nota.
 - **Anular una venta:** si su turno sigue abierto, deja de sumar en ese turno. Si ya cerró, el efectivo sale
   como devolución de la caja abierta de quien anula (debe tener una en esa sede).
-- Los movimientos `CREDIT_PAYMENT` están previstos para el módulo de créditos, que todavía no existe.
+- Los movimientos `CREDIT_PAYMENT` son los abonos de clientes. De una venta a crédito solo suma la parte en efectivo.
 
 | Método | Ruta | Descripción |
 |---|---|---|
