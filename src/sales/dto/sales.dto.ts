@@ -127,6 +127,31 @@ export class CreateSaleDto {
   @Min(0)
   @Max(10_000_000)
   paid: number;
+
+  /** Parte a crédito (todo o una parte). Sin enviar: venta al contado */
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Monto a crédito no válido' })
+  @Min(0)
+  @Max(10_000_000)
+  credit?: number;
+
+  /** Nota del Admin para autorizar pese al límite o a deudas vencidas */
+  @TrimUpper()
+  @IsOptional()
+  @IsString()
+  @MaxLength(250)
+  creditNote?: string | null;
+
+  /** Cotización que se convierte en esta venta */
+  @IsOptional()
+  @IsUUID()
+  quoteId?: string | null;
+
+  /** Respetar los precios cotizados (solo si está vigente). Sin enviar: precios de hoy */
+  @IsOptional()
+  @IsBoolean()
+  keepQuotedPrices?: boolean;
 }
 
 export class CancelSaleDto {
@@ -135,6 +160,32 @@ export class CancelSaleDto {
   @IsNotEmpty({ message: 'Indica el motivo de la anulación' })
   @MaxLength(250)
   reason: string;
+}
+
+export class SaleReturnItemDto {
+  /** Línea de la venta: se devuelve en la misma presentación en que se vendió */
+  @IsUUID()
+  saleItemId: string;
+
+  @IsInt({ message: 'La cantidad debe ser un número entero' })
+  @Min(1, { message: 'La cantidad debe ser mayor a 0' })
+  @Max(100_000)
+  quantity: number;
+}
+
+export class CreateSaleReturnDto {
+  @TrimUpper()
+  @IsString({ message: 'Indica el motivo de la devolución' })
+  @IsNotEmpty({ message: 'Indica el motivo de la devolución' })
+  @MaxLength(250)
+  reason: string;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Elige al menos un producto para devolver' })
+  @ArrayMaxSize(300)
+  @ValidateNested({ each: true })
+  @Type(() => SaleReturnItemDto)
+  items: SaleReturnItemDto[];
 }
 
 export class QuerySalesDto extends PaginationDto {

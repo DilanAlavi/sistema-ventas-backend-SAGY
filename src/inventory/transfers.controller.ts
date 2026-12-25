@@ -21,6 +21,7 @@ import {
   ReceiveTransferDto,
   RejectTransferDto,
 } from './dto/transfer.dto';
+import { FilesService } from '../files/files.service';
 import { TransfersService } from './transfers.service';
 
 /**
@@ -32,7 +33,10 @@ import { TransfersService } from './transfers.service';
  */
 @Controller('inventory')
 export class TransfersController {
-  constructor(private readonly transfers: TransfersService) {}
+  constructor(
+    private readonly transfers: TransfersService,
+    private readonly files: FilesService,
+  ) {}
 
   /** Todas las sedes activas (para elegir destino u origen de un envío) */
   @Get('transfers/locations')
@@ -41,8 +45,8 @@ export class TransfersController {
   }
 
   @Get('picker')
-  picker(@CurrentUser() user: AuthUser, @Query() q: PickerQueryDto) {
-    return this.transfers.picker(user, q);
+  async picker(@CurrentUser() user: AuthUser, @Query() q: PickerQueryDto) {
+    return this.files.withImages(await this.transfers.picker(user, q));
   }
 
   @Post('entries')

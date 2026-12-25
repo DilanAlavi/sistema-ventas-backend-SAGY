@@ -48,7 +48,7 @@ src/
   locations/           Sedes (centrales, sucursales, almacenes)
   audit/               Auditoría: sesiones (entrada/salida) y acciones
   company/             Información de la empresa
-  dashboard/           Resumen de la pantalla de inicio
+  dashboard/           Panel de inicio (un solo endpoint)
   common/              Decoradores, guards, filtros y utilidades compartidas
 ```
 
@@ -118,7 +118,7 @@ Todos bajo el prefijo `/api`.
 | GET | `/audit/sessions` | Entradas y salidas |
 | GET | `/audit/logs` | Historial de acciones |
 | GET / PUT | `/company` | Información de la empresa |
-| GET | `/dashboard/summary` | Resumen para el inicio |
+| GET | `/dashboard` | Panel de inicio según el rol (`?locationId=` solo para el Admin) |
 | GET | `/health` | Estado del servicio |
 
 ## Módulo de Productos
@@ -241,16 +241,163 @@ Lógica de cálculo: `src/prices/pricing.ts` (la misma en el frontend: `src/lib/
 ## Módulo de Ventas
 
 - **Clientes** (`/customers`): nombre, CI/NIT, celular y **tipo de cliente** (lista de precios).
-  Por ahora todos los usuarios pueden crearlos y editarlos; solo el Admin los desactiva.
+  Todos pueden crearlos y editar sus datos, pero solo Admin y Admin Sucursal asignan tipos mayoristas (o con
+  respaldo mayorista) o cambian el tipo de un cliente. Solo el Admin los desactiva.
 - **Nueva venta** (`POST /sales`): sin cliente → **CLIENTE GENERAL** con el primer tipo minorista (MENOR 1).
   El backend **recalcula todos los precios** (zona de la sede + tipo de cliente + presentación) y valida:
   sin precio = no se vende; "al mayor solo cerrados"; venta de N en N; el monto recibido alcanza el total.
   Pago en **efectivo** con cálculo de **cambio**. El vendedor no puede cambiar precios ni hacer descuentos.
 - **Nota de venta en PDF** (`GET /sales/:id/pdf`), tamaño carta; si se anula, sale marcada "ANULADA".
-- **Ventas del día** (`GET /sales?date=YYYY-MM-DD`): total, cantidad, anuladas y total por vendedor.
+- **Ventas del día** (`GET /sales?date=YYYY-MM-DD`): vendido, devuelto, neto, anuladas y neto por vendedor.
+  El **Vendedor** solo ve sus propias ventas de hoy (también en el detalle y el PDF).
 - **Anular** (`POST /sales/:id/cancel`, con motivo): Admin o Admin Sucursal de la sede.
+- **Devolución parcial** (`POST /sales/:id/returns`, con motivo): Admin o Admin Sucursal de la sede.
+  - La venta original no cambia; se crea `sale_returns` + `sale_return_items` (inmutables), numerados `DEV-000001`.
+  - Se devuelve por línea de la venta: misma presentación y **precio al que se vendió**, hasta lo que falte devolver.
+  - El efectivo sale de la caja del turno de la venta si sigue abierta; si ya cerró, de la caja abierta de quien devuelve.
+  - Si `deductStockOnSale` está activo (o esa venta había descontado stock), entra stock con un movimiento `RETURN`.
+  - En los reportes resta el **día en que se devuelve**, no el día de la venta.
+  - Una venta con devoluciones ya no se anula: se devuelve lo que falta.
+  - Comprobante: `GET /sales/:id/returns/:returnId/pdf`.
 - **Stock**: la configuración `deductStockOnSale` (apagada por defecto) decide si cada venta descuenta stock.
   Se enciende desde Ventas del día (solo Admin) cuando el inventario real esté confirmado.
 - Los ítems de una venta son inmutables (trigger); la venta se anula, no se edita.
 
 Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (su sede).
+
+## Ventas a crédito y cobranza
+
+- **Crédito del cliente** (`PUT /customers/:id/credit`, solo Admin): `creditEnabled`, `creditLimit` (Bs) y `creditDays`.
+- **Vender a crédito**: `POST /sales` con `credit` (todo o una parte; el resto en efectivo en `paid`). La venta guarda
+  `creditAmount`, `cashAmount` (columna calculada por la base de datos) y `dueDate`.
+  - No a CLIENTE GENERAL ni a clientes sin crédito habilitado.
+  - Se bloquea (`409 CREDIT_BLOCKED`) si supera el límite o si hay deudas vencidas. El Admin puede hacerla con `creditNote`.
+- **Saldo de una venta** = crédito − abonos aplicados − devoluciones que bajaron la deuda. Siempre se calcula, no se guarda.
+- **Abonos** (`POST /receivables/:customerId/payments`): en efectivo, entran en la caja abierta de quien cobra. Se aplican a
+  la deuda más antigua, o a `saleId`. No pueden superar lo que debe. Son inmutables y se numeran `REC-000001`.
+- **Devolución** de una venta a crédito: baja primero la deuda de esa venta; solo el resto se entrega en efectivo.
+- **Anular** una venta a crédito anula su deuda; si ya tenía abonos, ese efectivo sale de la caja.
+- **Cuentas por cobrar**: `GET /receivables` (sede, búsqueda, vencidos), `GET /receivables/:customerId` (estado de cuenta),
+  `GET /receivables/:customerId/pdf` y `GET /receivables/:customerId/payments/:id/pdf`. Admin, Admin Sucursal y Vendedor.
+
+## Historial de compras por cliente
+
+`GET /customers/:id/purchases` (lista paginada y resumen), `/customers/:id/products` (lo que más lleva, por sucursal) y
+`/customers/:id/purchases/export` (Excel). Filtros: `from`, `to`, `locationId`; sin fechas, toda la historia.
+
+- Solo Admin (todas las sedes) y Admin Sucursal (siempre la suya). El Vendedor ve del cliente solo su cuenta.
+- Las anuladas se listan, pero no suman. **Lo devuelto se resta de su compra**, aunque la devolución sea de otro día: así la lista
+  suma igual que el resumen. (En Reportes y Ventas del día la devolución resta el día en que se hizo.)
+- **Frecuencia** (`everyDays`): días entre la primera y la última visita, entre las visitas menos una. Varias compras en un día son
+  una visita; con una sola visita es `null`.
+- **Última compra de un producto**: en esa sucursal y en toda la historia, aunque haya un rango de fechas. Se marca "dejó de comprar"
+  a partir de `stoppedDays` días (30 por defecto; la pantalla deja elegir).
+- Las ventas a CLIENTE GENERAL no tienen cliente: no entran en ningún historial.
+
+## Cotizaciones
+
+`COT-000001`: precios ofrecidos a un cliente (registrado o con el nombre escrito). **No mueve caja ni stock** y no necesita
+caja abierta. Admin, Admin Sucursal y Vendedor ven todas las de su sede (el Admin, todas).
+
+- **Mismo precio que la venta**: `SalePricingService` (`src/sales/sale-pricing.service.ts`) es el único cálculo: tipo de
+  cliente, Plus, precio por cantidad, venta de N en N y mayorista solo cerrado. Ventas y cotizaciones lo usan igual.
+- **Estados**: VIGENTE, VENCIDA, CONVERTIDA y ANULADA. La vencida no se guarda: es una vigente cuya fecha pasó (7 días por
+  defecto, de 1 a 90; vale hasta el final del último día, hora de Bolivia).
+- **Convertir** (`POST /sales` con `quoteId`): `keepQuotedPrices` respeta lo cotizado solo si está vigente y es el mismo
+  cliente. Si de un producto cambia la cantidad o la presentación, ese producto va al precio de hoy. Una cotización da una
+  sola venta vigente (índice único); si esa venta se anula, se puede volver a convertir.
+- `GET /quotes` (estado, fechas, vendedor, sede, búsqueda), `POST /quotes`, `GET /quotes/:id`, `/:id/cart` (para la caja),
+  `/:id/pdf`, `/:id/text` (resumen para WhatsApp), `POST /quotes/:id/cancel` (quien la hizo o un administrador).
+
+## Panel de inicio
+
+`GET /dashboard` devuelve todo el panel en una llamada, con las consultas en paralelo. Código en `src/dashboard`.
+
+| Rol | Qué recibe |
+|---|---|
+| Admin | Toda la empresa o la sucursal elegida, y lo que se debe a proveedores (siempre de toda la empresa) |
+| Admin Sucursal | Lo mismo de su sede, pida lo que pida, sin proveedores |
+| Vendedor | Solo lo suyo de hoy: ventas, productos, su caja y sus cotizaciones |
+| Inventario | Envíos por recibir, sin montos |
+
+- Los montos salen con las reglas de Reportes, Cobranza y Por pagar, para que cada número coincida con su pantalla.
+- Ayer y la semana pasada se comparan **hasta la misma hora** (`soFar`); `net` es el día completo.
+- Productos más vendidos: por monto neto. Conversión: de las cotizaciones hechas este mes, cuántas son venta.
+
+## Reportes de ventas
+
+Admin (todas las sedes) y Admin Sucursal (solo la suya, pida lo que pida). Código en `src/reports`.
+
+- `GET /reports/sales?from=AAAA-MM-DD&to=AAAA-MM-DD&locationId=&sellerId=`: resumen, por día, por sucursal, por vendedor,
+  por categoría, por marca y por tipo de cliente. Días de Bolivia, hasta un año por consulta.
+- `GET /reports/sales/export?format=xlsx|pdf&section=all|summary|days|locations|sellers|products|types` (se audita: `REPORT_EXPORTED`).
+- `GET /reports/filters`: sucursales y vendedores para los filtros.
+- **Mismas reglas que Ventas del día**: neto = vendido − devuelto. Las anuladas no suman; la devolución resta el día en que se
+  hace, a la sede y al vendedor de la venta original.
+- Se agrupa en PostgreSQL (`GROUPING SETS`), en una sola transacción, para que todos los cuadros sumen lo mismo.
+- **PLUS**: `sales.plus_customer` guarda si el cliente estaba en Precios Plus al comprar. Las ventas anteriores a esa columna
+  aparecen en su tipo mayorista.
+- Categoría y marca son las que el producto tiene hoy.
+
+## Productos más vendidos
+
+Admin (todas las sedes) y Admin Sucursal (solo la suya). `src/reports/product-reports.service.ts`.
+
+- `GET /reports/products?from=&to=&locationId=&categoryId=&brandId=&type=&customerId=`: todos los productos con sus piezas, monto y
+  número de ventas en cada sucursal, su stock y su última venta. Los que no se vendieron vienen en cero: son la lista «sin ventas»
+  y permiten buscar cualquiera. La pantalla ordena, busca y pagina sin volver a consultar.
+- `customerId=general` son las ventas a CLIENTE GENERAL. `type` es el tipo de cliente **al comprar**, o `PLUS`.
+- `GET /reports/products/customers`: clientes que compraron en el periodo. `GET /reports/products/:id`: ficha (12 meses hasta `to`,
+  sucursales, presentaciones y clientes).
+- `GET /reports/products/export?format=xlsx|pdf&view=general|locations|customer|customer-locations|unsold&sort=units|net|sales&search=`
+  y `/reports/products/:id/export`. Se auditan como `REPORT_EXPORTED`.
+- **Piezas reales**: cantidad × piezas de la presentación. **Una sola regla** con Reportes de ventas: `saleLines`
+  (`src/reports/sale-lines.ts`). Las anuladas no entran y la devolución resta el día en que se hace, así que los montos coinciden.
+- Una devolución no descuenta del número de ventas. Las ventas no se suman por filas (una venta lleva varios productos): el total son
+  ventas distintas.
+- **Sin ventas**: productos activos con 0 piezas netas en el periodo, primero los que más stock tienen.
+
+## Compras y proveedores
+
+Código en `src/purchases` y `src/files`. **Admin**: todo. **Inventario**: proveedores, y registrar y recibir compras de su sede,
+sin ver costos ni montos (la API no los envía). Admin Sucursal y Vendedor no entran.
+
+- **Compra** (`COM-000001`): PEDIDA (`ORDERED`) → RECIBIDA (`RECEIVED`) o ANULADA (`CANCELLED`). El stock entra solo al recibir, con
+  lo que realmente llegó, y el total se recalcula con eso. `total = null` significa que faltan costos.
+- **Anular** una recibida (solo Admin) saca el stock con un movimiento `PURCHASE_CANCEL`; si ya se vendió, no se puede. Con pagos
+  vigentes, primero se anulan los pagos.
+- **Pagos** (`PAG-000001`): a una compra o repartidos desde la deuda más antigua (`supplier_payment_allocations`). No se editan ni se
+  borran (trigger): se anulan con motivo. No mueven la caja de ventas.
+- **Deuda** = compras recibidas − pagos vigentes. Se calcula siempre, no se guarda. Un pedido que no llegó no es deuda.
+- **Costo del producto**: `POST /purchases/:id/product-costs` actualiza el costo de cada presentación en proporción a sus unidades y
+  lo deja en el historial de precios. `GET` muestra costo anterior y nuevo.
+- Orden de bloqueos: proveedor → compra → stock.
+
+### Fotos y documentos (Supabase Storage)
+
+- Buckets **privados** `product-images` y `purchase-files`: los crea la migración `20261227000000_purchases`.
+- Variables `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` (solo en el servidor). Sin ellas todo funciona, pero sin fotos.
+- El navegador comprime (máx. 1200 px, menos de 300 KB) y sube a `POST /files`; la API comprueba el tipo real y el tamaño (PDF hasta
+  3 MB) y entrega direcciones firmadas que vencen.
+- Tabla `files`: borrar solo oculta (`deleted_at`). La factura la ven el Admin y quien la subió, porque muestra costos.
+
+## Módulo de Caja (arqueo)
+
+- Cada usuario que vende abre su **turno de caja** (`cash_sessions`) con el efectivo inicial.
+  **Sin caja abierta no se puede vender** (409, `code: CASH_NOT_OPEN`) y solo puede haber una abierta por
+  usuario (índice único). Cada venta guarda su `cash_session_id`.
+- **Esperado** = inicial + ventas − devoluciones + cobros de crédito + entradas − retiros. Al cerrar se guarda
+  lo esperado, lo contado, la diferencia y el resumen del turno (`src/cash/cash-math.ts`).
+- **Entradas y retiros** (`cash_movements`) con motivo obligatorio; no se editan ni se borran (trigger).
+- **Una caja cerrada no se reabre** ni cambia (trigger): el Admin solo puede dejarle una nota.
+- **Anular una venta:** si su turno sigue abierto, deja de sumar en ese turno. Si ya cerró, el efectivo sale
+  como devolución de la caja abierta de quien anula (debe tener una en esa sede).
+- Los movimientos `CREDIT_PAYMENT` son los abonos de clientes. De una venta a crédito solo suma la parte en efectivo.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/cash/current` | Mi caja abierta (`{ session: null }` si no hay) |
+| POST | `/cash/open`, `/cash/movements`, `/cash/close` | Abrir, registrar entrada/retiro y cerrar |
+| GET | `/cash/sessions` | Historial con filtros (Admin: todas las sedes; Admin Sucursal: la suya) |
+| GET | `/cash/sessions/:id`, `/cash/sessions/:id/pdf` | Detalle y arqueo en PDF |
+| PUT | `/cash/sessions/:id/admin-note` | Nota de corrección (Admin) |

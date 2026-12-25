@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { LocationType, Prisma, Role, SessionEndReason } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { AuditAction } from '../audit/audit-actions';
+import { ADMIN_ONLY_ACTIONS, AuditAction } from '../audit/audit-actions';
 import { AuditService } from '../audit/audit.service';
 import { SessionsService } from '../audit/sessions.service';
 import { paginate } from '../common/dto/pagination.dto';
@@ -116,7 +116,13 @@ export class UsersService {
         take: 15,
       }),
       this.prisma.auditLog.findMany({
-        where: { userId: id },
+        where: {
+          userId: id,
+          NOT:
+            actor.role === Role.ADMIN
+              ? undefined
+              : { action: { in: ADMIN_ONLY_ACTIONS } },
+        },
         orderBy: { createdAt: 'desc' },
         take: 25,
       }),

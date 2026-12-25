@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
-import { saleNumber } from './sales.service';
+import { dayOf } from '../common/dates';
+import { saleNumber } from './numbers';
 
 interface PdfSale {
   number: number;
@@ -11,6 +12,8 @@ interface PdfSale {
   total: { toString(): string };
   paid: { toString(): string };
   change: { toString(): string };
+  creditAmount: { toString(): string };
+  dueDate: Date | null;
   status: string;
   cancelReason: string | null;
   cancelledAt: Date | null;
@@ -232,6 +235,25 @@ export function buildSalePdf(
     totalRow('TOTAL Bs', money(sale.total), true, 14);
     totalRow('Recibido (efectivo)', money(sale.paid));
     totalRow('Cambio', money(sale.change));
+    if (Number(sale.creditAmount.toString()) > 0 && sale.dueDate) {
+      const [yy, mm, dd] = dayOf(sale.dueDate).split('-');
+      totalRow('A CRÉDITO Bs', money(sale.creditAmount), true, 11);
+      totalRow('Vence', `${dd}/${mm}/${yy}`);
+      if (sale.status !== 'CANCELLED') {
+        const sy = Math.max(y + 40, doc.page.height - 120);
+        doc
+          .moveTo(left + 30, sy)
+          .lineTo(left + 230, sy)
+          .lineWidth(0.8)
+          .strokeColor('#94a3b8')
+          .stroke();
+        doc.font('Helvetica').fontSize(9).fillColor('#444');
+        doc.text('Recibí conforme y me comprometo a pagar', left + 30, sy + 5, {
+          width: 200,
+          align: 'center',
+        });
+      }
+    }
 
     // ─── Anulada ───
     if (sale.status === 'CANCELLED') {

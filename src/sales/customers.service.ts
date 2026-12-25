@@ -11,6 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { paginate } from '../common/dto/pagination.dto';
 import { normalizeKey, upperClean } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
+import { listChain } from '../prices/pricing';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateCustomerDto,
@@ -41,6 +42,9 @@ const searchText = (c: {
   documentNumber?: string | null;
   phone?: string | null;
 }) => normalizeKey([c.name, c.documentNumber ?? '', c.phone ?? ''].join(' '));
+
+const canAssignAnyList = (actor: AuthUser) =>
+  actor.role === Role.ADMIN || actor.role === Role.BRANCH_ADMIN;
 
 @Injectable()
 export class CustomersService {
@@ -81,7 +85,7 @@ export class CustomersService {
 
   async create(actor: AuthUser, dto: CreateCustomerDto, ctx: RequestContext) {
     const name = upperClean(dto.name);
-    await this.assertList(dto.priceListId);
+    await this.assertList(actor, dto.priceListId);
     await this.assertDocumentFree(dto.documentNumber);
     const customer = await this.prisma.customer.create({
       data: {
@@ -120,7 +124,12 @@ export class CustomersService {
       );
     }
     if (dto.priceListId && dto.priceListId !== current.priceListId) {
-      await this.assertList(dto.priceListId);
+      if (!canAssignAnyList(actor)) {
+        throw new ForbiddenException(
+          'Solo un administrador puede cambiar el tipo de cliente',
+        );
+      }
+      await this.assertList(actor, dto.priceListId);
     }
     if (dto.documentNumber && dto.documentNumber !== current.documentNumber) {
       await this.assertDocumentFree(dto.documentNumber);
@@ -172,11 +181,22 @@ export class CustomersService {
     return updated;
   }
 
-  private async assertList(id: string) {
+  private async assertList(actor: AuthUser, id: string) {
     const list = await this.prisma.priceList.findUnique({ where: { id } });
     // PLUS no es un tipo de cliente: se da por estados Plus (Precios → Precios Plus)
     if (!list || !list.isActive || list.isSpecial)
       throw new BadRequestException('Tipo de cliente no válido');
+    if (canAssignAnyList(actor)) return;
+
+    // El tipo de cliente decide el precio: sin ser administrador solo se asignan
+    // tipos minoristas, y tampoco uno que tome precios de mayorista como respaldo
+    const lists = await this.prisma.priceList.findMany();
+    const byId = new Map(lists.map((l) => [l.id, l]));
+    if (listChain(id, byId).some((x) => byId.get(x)?.isWholesale)) {
+      throw new ForbiddenException(
+        `Solo un administrador puede registrar clientes ${list.name}`,
+      );
+    }
   }
 
   private async assertDocumentFree(doc?: string | null) {

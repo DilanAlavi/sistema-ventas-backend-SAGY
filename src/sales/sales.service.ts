@@ -9,20 +9,25 @@ import {
   LocationType,
   MovementType,
   Prisma,
+  QuoteStatus,
   Role,
   SaleStatus,
 } from '@prisma/client';
 import { AuditAction } from '../audit/audit-actions';
 import { AuditService } from '../audit/audit.service';
+import { CashService } from '../cash/cash.service';
+import { boliviaToday, dayOf } from '../common/dates';
 import { paginate } from '../common/dto/pagination.dto';
 import { normalizeKey } from '../common/text';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
 import { TX_OPTIONS, addStock, removeStock } from '../inventory/stock-ledger';
-import { fromCents, presentationUnits, toCents } from '../prices/pricing';
-import { PlusService } from '../prices/plus.service';
-import { PricesService } from '../prices/prices.service';
+import { resolveSellingLocation } from '../locations/selling-location';
 import { PrismaService } from '../prisma/prisma.service';
+import { keptPrices, quoteState } from '../quotes/quote-math';
 import { SettingsService } from '../settings/settings.service';
+import { CreditService } from './credit.service';
+import { quoteNumber, saleNumber } from './numbers';
+import { SalePricingService, catalogInclude } from './sale-pricing.service';
 import {
   CancelSaleDto,
   CatalogQueryDto,
@@ -30,7 +35,6 @@ import {
   QuerySalesDto,
 } from './dto/sales.dto';
 
-export const saleNumber = (n: number) => `VTA-${String(n).padStart(6, '0')}`;
 export const GENERIC_CUSTOMER = 'CLIENTE GENERAL';
 
 const userSelect = {
@@ -40,10 +44,15 @@ const userSelect = {
   lastName: true,
 } as const;
 
+const HAS_RETURNS =
+  'La venta ya tiene devoluciones: no se puede anular. Devuelve lo que falta.';
+
+const sumTotals = (rows: { total: Prisma.Decimal }[]) =>
+  rows.reduce((s, r) => s.plus(r.total), new Prisma.Decimal(0)).toFixed(2);
+
 /** Rango de un día en hora de Bolivia (UTC-4) */
 function boliviaDay(date?: string) {
-  const day =
-    date ?? new Date(Date.now() - 4 * 3600_000).toISOString().slice(0, 10);
+  const day = date ?? boliviaToday();
   return {
     day,
     gte: new Date(`${day}T00:00:00-04:00`),
@@ -51,14 +60,48 @@ function boliviaDay(date?: string) {
   };
 }
 
+const MANAGERS: Role[] = [Role.ADMIN, Role.BRANCH_ADMIN];
+
+const saleInclude = {
+  items: {
+    orderBy: { productCode: 'asc' },
+    include: { returnItems: { select: { quantity: true } } },
+  },
+  location: { select: { id: true, code: true, name: true, type: true } },
+  seller: { select: userSelect },
+  cancelledBy: { select: userSelect },
+  creditAuthorizedBy: { select: userSelect },
+  quote: { select: { id: true, number: true } },
+  returns: {
+    orderBy: { number: 'asc' },
+    include: {
+      user: { select: userSelect },
+      cashSession: { select: { number: true } },
+      items: {
+        include: {
+          saleItem: {
+            select: {
+              productCode: true,
+              productName: true,
+              presentationName: true,
+              units: true,
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.SaleInclude;
+
 @Injectable()
 export class SalesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-    private readonly prices: PricesService,
+    private readonly pricing: SalePricingService,
     private readonly settings: SettingsService,
-    private readonly plus: PlusService,
+    private readonly cash: CashService,
+    private readonly credit: CreditService,
   ) {}
 
   // ───────────────────────────── Sede y precios ─────────────────────────────
@@ -83,49 +126,8 @@ export class SalesService {
     });
   }
 
-  private async sellingLocation(actor: AuthUser, requested?: string) {
-    if (
-      actor.role !== Role.ADMIN &&
-      requested &&
-      requested !== actor.locationId
-    ) {
-      throw new ForbiddenException('Solo puedes vender en tu sede');
-    }
-    const id =
-      actor.role === Role.ADMIN
-        ? (requested ?? actor.locationId)
-        : actor.locationId;
-    const location = await this.prisma.location.findUnique({
-      where: { id },
-      include: { priceZone: true },
-    });
-    if (!location || !location.isActive)
-      throw new BadRequestException('La sede no existe o está desactivada');
-    if (location.type === LocationType.WAREHOUSE)
-      throw new BadRequestException('Los almacenes no venden');
-    if (!location.priceZone || !location.priceZone.isActive) {
-      throw new BadRequestException(
-        `${location.name} no tiene zona de precios. Configúrala en Precios → Configuración.`,
-      );
-    }
-    return { ...location, priceZone: location.priceZone };
-  }
-
-  /** Tipo de cliente por defecto (CLIENTE GENERAL): el primer minorista activo, ej. MENOR 1 */
-  async defaultList() {
-    const list = await this.prisma.priceList.findFirst({
-      where: { isActive: true, isWholesale: false, isSpecial: false },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    });
-    if (!list)
-      throw new BadRequestException('No hay tipos de cliente configurados');
-    return list;
-  }
-
-  private allLists() {
-    return this.prisma.priceList.findMany({
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    });
+  private sellingLocation(actor: AuthUser, requested?: string) {
+    return resolveSellingLocation(this.prisma, actor, requested);
   }
 
   /** Productos para el buscador de la caja, con precios de TODOS los tipos de cliente */
@@ -134,7 +136,7 @@ export class SalesService {
     const zoneId = location.priceZone.id;
     const terms = normalizeKey(q.search).split(' ').filter(Boolean);
     const [lists, products, defaultList] = await Promise.all([
-      this.allLists(),
+      this.pricing.allLists(),
       this.prisma.product.findMany({
         where: {
           isActive: true,
@@ -147,21 +149,11 @@ export class SalesService {
             ],
           })),
         },
-        include: {
-          brand: { select: { name: true } },
-          presentations: {
-            where: { isActive: true },
-            orderBy: { sortOrder: 'asc' },
-            include: {
-              prices: { where: { zoneId } },
-              tiers: { where: { zoneId }, orderBy: { minUnits: 'asc' } },
-            },
-          },
-        },
+        include: catalogInclude(zoneId),
         orderBy: { code: 'asc' },
         take: 12,
       }),
-      this.defaultList(),
+      this.pricing.defaultList(),
     ]);
     const exact = q.search.trim().toUpperCase();
     products.sort(
@@ -169,7 +161,6 @@ export class SalesService {
         Number(b.barcode === exact || b.code === exact) -
         Number(a.barcode === exact || a.code === exact),
     );
-    const activeLists = lists.filter((l) => l.isActive);
 
     return {
       location: {
@@ -178,256 +169,91 @@ export class SalesService {
         zone: location.priceZone.name,
       },
       defaultListId: defaultList.id,
-      items: products.map((p) => ({
-        id: p.id,
-        code: p.code,
-        name: p.name,
-        barcode: p.barcode,
-        brand: p.brand,
-        baseUnit: p.baseUnit,
-        saleMultiple: p.saleMultiple,
-        wholesaleClosedOnly: p.wholesaleClosedOnly,
-        /** Unidades mínimas de un empaque cerrado (para la regla de mayoristas) */
-        minClosedUnits: p.unitsPerPackage ?? p.unitsPerBox ?? null,
+      items: this.pricing.catalogItems(products, lists).map((p) => ({
+        ...p,
         exactMatch: p.barcode === exact || p.code === exact,
-        presentations: this.prices
-          .effectiveTable(
-            p,
-            p.presentations,
-            p.presentations.flatMap((x) => x.prices),
-            lists,
-            false,
-          )
-          .map((x) => ({
-            ...x,
-            prices: Object.fromEntries(
-              activeLists.map((l) => [l.id, x.prices[l.id] ?? null]),
-            ),
-            /** Precio por cantidad de cada tipo de cliente (con su respaldo) */
-            tiers: Object.fromEntries(
-              activeLists.map((l) => [
-                l.id,
-                this.tiersFor(
-                  p.presentations.find((pp) => pp.id === x.id),
-                  l.id,
-                  lists,
-                ).map((t) => ({
-                  minUnits: t.minUnits,
-                  amount: fromCents(toCents(t.amount)),
-                })),
-              ]),
-            ),
-          })),
       })),
     };
-  }
-
-  /**
-   * Precios por cantidad que aplican a un tipo de cliente: los de la lista que da
-   * el precio normal (la propia o su respaldo, ej. MENOR 2 → MENOR 1).
-   * Ordenados de menor a mayor cantidad.
-   */
-  private tiersFor<
-    T extends { priceListId: string; minUnits: number; amount: Prisma.Decimal },
-  >(
-    pres: { prices: { priceListId: string }[]; tiers: T[] } | undefined,
-    listId: string,
-    lists: { id: string; fallbackListId: string | null }[],
-  ): T[] {
-    if (!pres) return [];
-    const byId = new Map(lists.map((l) => [l.id, l]));
-    const seen = new Set<string>();
-    let cur = byId.get(listId);
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id);
-      if (pres.prices.some((p) => p.priceListId === cur!.id)) {
-        const id = cur.id;
-        return pres.tiers
-          .filter((t) => t.priceListId === id)
-          .sort((a, b) => a.minUnits - b.minUnits);
-      }
-      cur = cur.fallbackListId ? byId.get(cur.fallbackListId) : undefined;
-    }
-    return [];
   }
 
   // ───────────────────────────── Registrar venta ─────────────────────────────
 
   async create(actor: AuthUser, dto: CreateSaleDto, ctx: RequestContext) {
     const location = await this.sellingLocation(actor, dto.locationId);
-    const zoneId = location.priceZone.id;
+    // Sin caja abierta no se vende (se vuelve a verificar al guardar)
+    await this.cash.requireOpen(this.prisma, actor.id, location);
 
-    const customer = dto.customerId
-      ? await this.prisma.customer.findUnique({
-          where: { id: dto.customerId },
-          include: { priceList: true },
-        })
+    const quote = dto.quoteId
+      ? await this.quoteToConvert(actor, dto, location)
       : null;
-    if (dto.customerId && (!customer || !customer.isActive)) {
-      throw new BadRequestException('El cliente no existe o está desactivado');
-    }
-    const list = customer ? customer.priceList : await this.defaultList();
-    const plus = await this.plus.contextFor(customer);
-    if (!list.isActive)
-      throw new BadRequestException(
-        `El tipo de cliente ${list.name} está desactivado`,
+    const { customer, list, plus, lines, totalCents } =
+      await this.pricing.price(
+        location.priceZone,
+        dto.customerId,
+        dto.items,
+        quote && dto.keepQuotedPrices
+          ? keptPrices(quote.items, dto.items)
+          : undefined,
       );
-
-    const productIds = [...new Set(dto.items.map((i) => i.productId))];
-    const [lists, products] = await Promise.all([
-      this.allLists(),
-      this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        include: {
-          presentations: {
-            include: {
-              prices: { where: { zoneId } },
-              tiers: { where: { zoneId } },
-            },
-          },
-        },
-      }),
-    ]);
-    const productMap = new Map(products.map((p) => [p.id, p]));
-    const tables = new Map<
-      string,
-      ReturnType<PricesService['effectiveTable']>
-    >();
-
-    // Juntar líneas repetidas (mismo producto y presentación)
-    const merged = new Map<
-      string,
-      { productId: string; presentationId: string; quantity: number }
-    >();
-    for (const i of dto.items) {
-      const key = `${i.productId}|${i.presentationId}`;
-      const prev = merged.get(key);
-      merged.set(
-        key,
-        prev ? { ...prev, quantity: prev.quantity + i.quantity } : { ...i },
-      );
-    }
-
-    // Piezas de cada producto en toda la venta (para el precio por cantidad)
-    const productUnits = new Map<string, number>();
-    for (const item of merged.values()) {
-      const product = productMap.get(item.productId);
-      const pres = product?.presentations.find(
-        (p) => p.id === item.presentationId,
-      );
-      if (!product || !pres) continue;
-      const units = presentationUnits(pres, product) ?? 0;
-      productUnits.set(
-        product.id,
-        (productUnits.get(product.id) ?? 0) + units * item.quantity,
-      );
-    }
-
-    const lines: Prisma.SaleItemCreateWithoutSaleInput[] = [];
-    let totalCents = 0;
-    for (const item of merged.values()) {
-      const product = productMap.get(item.productId);
-      if (!product || !product.isActive)
-        throw new BadRequestException(
-          'Uno de los productos no existe o está desactivado',
-        );
-      const pres = product.presentations.find(
-        (p) => p.id === item.presentationId && p.isActive,
-      );
-      if (!pres)
-        throw new BadRequestException(
-          `${product.code}: presentación no válida`,
-        );
-
-      if (!tables.has(product.id)) {
-        tables.set(
-          product.id,
-          this.prices.effectiveTable(
-            product,
-            product.presentations,
-            product.presentations.flatMap((x) => x.prices),
-            lists,
-            false,
-          ),
-        );
-      }
-      const row = tables.get(product.id)!.find((x) => x.id === pres.id);
-      // Precio Plus: cliente mayorista en un estado que incluye este producto y
-      // la presentación tiene precio Plus propio (ej. solo la caja cerrada)
-      const plusEff =
-        plus && PlusService.applies(plus, product.id)
-          ? row?.prices[plus.plusListId]
-          : undefined;
-      const eff =
-        plusEff && !plusEff.inherited ? plusEff : row?.prices[list.id];
-      if (!row || !eff || !row.units) {
-        throw new BadRequestException(
-          `${product.code} ${product.name}: no se vende por ${pres.name} a ${list.name} en la zona ${location.priceZone.name}`,
-        );
-      }
-      // Al por mayor solo paquetes/cajas cerrados (si el producto lo pide)
-      const minClosed = product.unitsPerPackage ?? product.unitsPerBox;
-      if (
-        list.isWholesale &&
-        product.wholesaleClosedOnly &&
-        minClosed &&
-        row.units < minClosed
-      ) {
-        throw new BadRequestException(
-          `${product.code}: al por mayor solo se vende por paquete o caja cerrada (no por ${pres.name})`,
-        );
-      }
-      // Se vende de N en N (ej: solo en pares)
-      if ((row.units * item.quantity) % product.saleMultiple !== 0) {
-        throw new BadRequestException(
-          `${product.code}: se vende de ${product.saleMultiple} en ${product.saleMultiple}`,
-        );
-      }
-      // Precio por cantidad (no aplica sobre un precio Plus)
-      const tier =
-        eff === plusEff
-          ? undefined
-          : this.tiersFor(pres, list.id, lists)
-              .filter((t) => t.minUnits <= (productUnits.get(product.id) ?? 0))
-              .at(-1);
-      const unitCents = tier ? toCents(tier.amount)! : toCents(eff.amount)!;
-      const subtotalCents = unitCents * item.quantity;
-      totalCents += subtotalCents;
-      lines.push({
-        product: { connect: { id: product.id } },
-        productCode: product.code,
-        productName: product.name,
-        presentationId: pres.id,
-        presentationName: pres.name,
-        units: row.units,
-        quantity: item.quantity,
-        unitPrice: unitCents / 100,
-        subtotal: subtotalCents / 100,
-      });
-    }
 
     const paidCents = Math.round(dto.paid * 100);
-    if (paidCents < totalCents) {
+    const creditCents = Math.round((dto.credit ?? 0) * 100);
+    if (creditCents > totalCents)
       throw new BadRequestException(
-        `El monto recibido (Bs ${(paidCents / 100).toFixed(2)}) no alcanza el total (Bs ${(totalCents / 100).toFixed(2)})`,
+        `El monto a crédito supera el total (Bs ${(totalCents / 100).toFixed(2)})`,
+      );
+    if (creditCents && !customer)
+      throw new BadRequestException(
+        `No se vende a crédito a ${GENERIC_CUSTOMER}: elige un cliente`,
+      );
+    const cashCents = totalCents - creditCents;
+    if (paidCents < cashCents) {
+      throw new BadRequestException(
+        `El monto recibido (Bs ${(paidCents / 100).toFixed(2)}) no alcanza ${creditCents ? 'la parte en efectivo' : 'el total'} (Bs ${(cashCents / 100).toFixed(2)})`,
       );
     }
 
     const deduct = await this.settings.get('deductStockOnSale');
     const sale = await this.prisma.$transaction(async (tx) => {
+      const creditTerms = creditCents
+        ? await this.credit.authorize(
+            tx,
+            actor,
+            customer!.id,
+            creditCents,
+            dto.creditNote,
+          )
+        : {};
+      const cashSession = await this.cash.requireOpen(tx, actor.id, location);
+      if (quote) {
+        // Dos cajas no convierten la misma cotización
+        const taken = await tx.quote.updateMany({
+          where: { id: quote.id, status: QuoteStatus.VALID },
+          data: { status: QuoteStatus.CONVERTED },
+        });
+        if (!taken.count)
+          throw new ConflictException(
+            `${quoteNumber(quote.number)} ya se convirtió o se anuló`,
+          );
+      }
       const created = await tx.sale.create({
         data: {
+          cashSessionId: cashSession.id,
           locationId: location.id,
           zoneName: location.priceZone.name,
           customerId: customer?.id ?? null,
           customerName: customer?.name ?? GENERIC_CUSTOMER,
           customerDocument: customer?.documentNumber ?? null,
           priceListName: list.name,
+          plusCustomer: !!plus,
           sellerId: actor.id,
           total: totalCents / 100,
           paid: paidCents / 100,
-          change: (paidCents - totalCents) / 100,
+          change: (paidCents - cashCents) / 100,
+          creditAmount: creditCents / 100,
+          ...creditTerms,
           stockDeducted: deduct,
+          quoteId: quote?.id ?? null,
           items: { create: lines },
         },
       });
@@ -435,7 +261,7 @@ export class SalesService {
         // Descontar stock por producto (en unidad base)
         const perProduct = new Map<string, { qty: number; label: string }>();
         for (const l of lines) {
-          const id = l.product.connect!.id!;
+          const id = l.productId;
           const prev = perProduct.get(id);
           perProduct.set(id, {
             qty: (prev?.qty ?? 0) + l.units * l.quantity,
@@ -479,36 +305,133 @@ export class SalesService {
         items: lines.length,
       },
     });
-    return this.findOne(actor, sale.id);
+    if (quote) {
+      await this.audit.logFor(actor, ctx, {
+        action: AuditAction.QUOTE_CONVERTED,
+        entity: 'Quote',
+        entityId: quote.id,
+        details: {
+          target: quoteNumber(quote.number),
+          sale: saleNumber(sale.number),
+          customer: quote.customerName,
+          quoted: quote.total.toFixed(2),
+          total: (totalCents / 100).toFixed(2),
+          keptPrices: !!dto.keepQuotedPrices,
+        },
+      });
+    }
+    if (creditCents) {
+      await this.audit.logFor(actor, ctx, {
+        action: AuditAction.CREDIT_SALE,
+        entity: 'Sale',
+        entityId: sale.id,
+        details: {
+          target: sale.customerName,
+          sale: saleNumber(sale.number),
+          credit: (creditCents / 100).toFixed(2),
+          cash: (cashCents / 100).toFixed(2),
+          dueDate: dayOf(sale.dueDate!),
+          ...(sale.creditNote ? { authorizedNote: sale.creditNote } : {}),
+        },
+      });
+    }
+    return this.present(actor, sale.id);
+  }
+
+  /** Cotización que se está cobrando, ya validada */
+  private async quoteToConvert(
+    actor: AuthUser,
+    dto: CreateSaleDto,
+    location: { id: string },
+  ) {
+    const quote = await this.prisma.quote.findUnique({
+      where: { id: dto.quoteId! },
+      include: { items: true, location: { select: { name: true } } },
+    });
+    if (
+      !quote ||
+      (actor.role !== Role.ADMIN && quote.locationId !== actor.locationId)
+    )
+      throw new NotFoundException('Cotización no encontrada');
+    const name = quoteNumber(quote.number);
+    if (quote.locationId !== location.id)
+      throw new BadRequestException(
+        `${name} es de ${quote.location.name}: cóbrala con una caja de esa sede`,
+      );
+    const state = quoteState(quote);
+    if (state === 'CONVERTED')
+      throw new ConflictException(`${name} ya se convirtió en venta`);
+    if (state === 'CANCELLED')
+      throw new ConflictException(`${name} está anulada`);
+    if (dto.keepQuotedPrices) {
+      if (state === 'EXPIRED')
+        throw new BadRequestException(
+          `${name} está vencida: se cobra con los precios de hoy`,
+        );
+      if ((dto.customerId ?? null) !== quote.customerId)
+        throw new BadRequestException(
+          'Los precios cotizados son solo para el cliente de la cotización',
+        );
+    }
+    return quote;
   }
 
   // ───────────────────────────── Consultas ─────────────────────────────
 
   async findOne(actor: AuthUser, id: string) {
-    const sale = await this.prisma.sale.findUnique({
-      where: { id },
-      include: {
-        items: { orderBy: { productCode: 'asc' } },
-        location: { select: { id: true, code: true, name: true, type: true } },
-        seller: { select: userSelect },
-        cancelledBy: { select: userSelect },
-      },
-    });
-    if (!sale) throw new NotFoundException('Venta no encontrada');
+    const sale = await this.present(actor, id);
     if (actor.role !== Role.ADMIN && sale.locationId !== actor.locationId) {
       throw new NotFoundException('Venta no encontrada');
     }
+    // El vendedor solo ve sus propias ventas del día
+    if (!MANAGERS.includes(actor.role)) {
+      const today = boliviaDay();
+      if (
+        sale.sellerId !== actor.id ||
+        sale.createdAt < today.gte ||
+        sale.createdAt > today.lte
+      ) {
+        throw new NotFoundException('Venta no encontrada');
+      }
+    }
+    return sale;
+  }
+
+  /** Venta con lo devuelto y lo que el usuario puede hacer con ella */
+  private async present(actor: AuthUser, id: string) {
+    const sale = await this.prisma.sale.findUnique({
+      where: { id },
+      include: saleInclude,
+    });
+    if (!sale) throw new NotFoundException('Venta no encontrada');
+    const items = sale.items.map(({ returnItems, ...item }) => ({
+      ...item,
+      returnedQuantity: returnItems.reduce((s, r) => s + r.quantity, 0),
+    }));
+    const manages =
+      sale.status === SaleStatus.COMPLETED &&
+      (actor.role === Role.ADMIN ||
+        (actor.role === Role.BRANCH_ADMIN &&
+          sale.locationId === actor.locationId));
+    const creditBalance = sale.creditAmount.gt(0)
+      ? await this.credit.saleDebt(this.prisma, id)
+      : 0;
     return {
       ...sale,
-      canCancel:
-        sale.status === SaleStatus.COMPLETED &&
-        (actor.role === Role.ADMIN ||
-          (actor.role === Role.BRANCH_ADMIN &&
-            sale.locationId === actor.locationId)),
+      items,
+      /** Lo que falta pagar de la parte a crédito */
+      creditBalance: (creditBalance / 100).toFixed(2),
+      returnedTotal: sumTotals(sale.returns),
+      // Con devoluciones ya no se anula: se devuelve lo que falta
+      canCancel: manages && sale.returns.length === 0,
+      canReturn: manages && items.some((i) => i.returnedQuantity < i.quantity),
     };
   }
 
   async findAll(actor: AuthUser, q: QuerySalesDto) {
+    // El vendedor solo ve sus ventas de hoy, pida lo que pida en los filtros
+    const ownOnly = !MANAGERS.includes(actor.role);
+    if (ownOnly) q = { ...q, date: undefined, from: undefined, to: undefined };
     const range =
       q.from || q.to
         ? {
@@ -519,7 +442,7 @@ export class SalesService {
     const where: Prisma.SaleWhereInput = {
       createdAt: range,
       locationId: actor.role === Role.ADMIN ? q.locationId : actor.locationId,
-      sellerId: q.sellerId,
+      sellerId: ownOnly ? actor.id : q.sellerId,
       status: q.status,
     };
     if (q.search) {
@@ -531,37 +454,73 @@ export class SalesService {
       ];
     }
     const completedWhere = { ...where, status: SaleStatus.COMPLETED };
+    // Las devoluciones restan el día en que se hacen (igual que en la caja),
+    // aunque la venta sea de otro día: así un día ya cerrado no cambia
+    const saleWhere = { ...where, createdAt: undefined, status: undefined };
 
-    const [data, total, completed, cancelled, bySeller] = await Promise.all([
-      this.prisma.sale.findMany({
-        where,
-        include: {
-          location: { select: { id: true, name: true } },
-          seller: { select: userSelect },
-          _count: { select: { items: true } },
+    const [rows, total, completed, cancelled, bySeller, returns] =
+      await Promise.all([
+        this.prisma.sale.findMany({
+          where,
+          include: {
+            location: { select: { id: true, name: true } },
+            seller: { select: userSelect },
+            _count: { select: { items: true } },
+            returns: { select: { total: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+        }),
+        this.prisma.sale.count({ where }),
+        this.prisma.sale.aggregate({
+          where: completedWhere,
+          _sum: { total: true, creditAmount: true },
+          _count: true,
+        }),
+        this.prisma.sale.count({
+          where: { ...where, status: SaleStatus.CANCELLED },
+        }),
+        this.prisma.sale.groupBy({
+          by: ['sellerId'],
+          where: completedWhere,
+          _sum: { total: true },
+          _count: { _all: true },
+        }),
+        this.prisma.saleReturn.findMany({
+          where: { createdAt: range, sale: saleWhere },
+          select: { total: true, sale: { select: { sellerId: true } } },
+        }),
+      ]);
+    const data = rows.map(({ returns: made, ...s }) => ({
+      ...s,
+      returnedTotal: sumTotals(made),
+    }));
+    const soldTotal = completed._sum.total ?? new Prisma.Decimal(0);
+    const returnsTotal = sumTotals(returns);
+
+    // Neto por vendedor: la devolución resta a quien hizo la venta
+    const perSeller = new Map(
+      bySeller.map((s) => [
+        s.sellerId,
+        {
+          count: s._count._all,
+          total: s._sum.total ?? new Prisma.Decimal(0),
         },
-        orderBy: { createdAt: 'desc' },
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
-      }),
-      this.prisma.sale.count({ where }),
-      this.prisma.sale.aggregate({
-        where: completedWhere,
-        _sum: { total: true },
-        _count: true,
-      }),
-      this.prisma.sale.count({
-        where: { ...where, status: SaleStatus.CANCELLED },
-      }),
-      this.prisma.sale.groupBy({
-        by: ['sellerId'],
-        where: completedWhere,
-        _sum: { total: true },
-        _count: { _all: true },
-      }),
-    ]);
+      ]),
+    );
+    for (const r of returns) {
+      const prev = perSeller.get(r.sale.sellerId) ?? {
+        count: 0,
+        total: new Prisma.Decimal(0),
+      };
+      perSeller.set(r.sale.sellerId, {
+        ...prev,
+        total: prev.total.minus(r.total),
+      });
+    }
     const sellers = await this.prisma.user.findMany({
-      where: { id: { in: bySeller.map((s) => s.sellerId) } },
+      where: { id: { in: [...perSeller.keys()] } },
       select: userSelect,
     });
     const sellerMap = new Map(sellers.map((s) => [s.id, s]));
@@ -570,15 +529,21 @@ export class SalesService {
       ...paginate(data, total, q),
       summary: {
         completedCount: completed._count,
-        completedTotal: (completed._sum.total ?? new Prisma.Decimal(0)).toFixed(
-          2,
-        ),
+        completedTotal: soldTotal.toFixed(2),
+        /** De lo vendido, cuánto fue a crédito */
+        creditTotal: (
+          completed._sum.creditAmount ?? new Prisma.Decimal(0)
+        ).toFixed(2),
+        returnsCount: returns.length,
+        returnsTotal,
+        /** Vendido menos devuelto */
+        netTotal: soldTotal.minus(returnsTotal).toFixed(2),
         cancelledCount: cancelled,
-        bySeller: bySeller
-          .map((s) => ({
-            seller: sellerMap.get(s.sellerId),
-            count: s._count._all,
-            total: (s._sum.total ?? new Prisma.Decimal(0)).toFixed(2),
+        bySeller: [...perSeller]
+          .map(([sellerId, s]) => ({
+            seller: sellerMap.get(sellerId),
+            count: s.count,
+            total: s.total.toFixed(2),
           }))
           .sort((a, b) => Number(b.total) - Number(a.total)),
       },
@@ -596,13 +561,27 @@ export class SalesService {
     const sale = await this.findOne(actor, id);
     if (sale.status === SaleStatus.CANCELLED)
       throw new ConflictException('La venta ya está anulada');
+    if (sale.returns.length) throw new ConflictException(HAS_RETURNS);
     if (!sale.canCancel) {
       throw new ForbiddenException(
         'Solo el Administrador o el Admin Sucursal de la sede pueden anular ventas',
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    const refundedFrom = await this.prisma.$transaction(async (tx) => {
+      const onCredit = sale.creditAmount.gt(0);
+      if (onCredit) await this.credit.lockAccount(tx, sale.customerId!);
+      // Bloquea la venta: no se anula y se devuelve a la vez
+      await tx.$queryRaw`SELECT "id" FROM "sales" WHERE "id" = ${id}::uuid FOR UPDATE`;
+      if (await tx.saleReturn.count({ where: { saleId: id } }))
+        throw new ConflictException(HAS_RETURNS);
+      const refund = await this.cash.refundCancelledSale(
+        tx,
+        actor,
+        sale,
+        `VENTA ${saleNumber(sale.number)}`,
+        onCredit ? await this.credit.paidOnSale(tx, id) : 0,
+      );
       const result = await tx.sale.updateMany({
         where: { id, status: SaleStatus.COMPLETED },
         data: {
@@ -614,6 +593,12 @@ export class SalesService {
       });
       if (result.count === 0)
         throw new ConflictException('La venta ya está anulada');
+      // La cotización queda libre para volver a cobrarse
+      if (sale.quoteId)
+        await tx.quote.updateMany({
+          where: { id: sale.quoteId, status: QuoteStatus.CONVERTED },
+          data: { status: QuoteStatus.VALID },
+        });
       if (sale.stockDeducted) {
         // Devolver el stock que se descontó
         const perProduct = new Map<string, number>();
@@ -641,6 +626,7 @@ export class SalesService {
         }
         await tx.stockMovement.createMany({ data: movements });
       }
+      return refund;
     }, TX_OPTIONS);
 
     await this.audit.logFor(actor, ctx, {
@@ -651,6 +637,8 @@ export class SalesService {
         target: saleNumber(sale.number),
         total: sale.total.toFixed(2),
         reason: dto.reason,
+        ...(refundedFrom ? { refundedFrom } : {}),
+        ...(sale.creditAmount.gt(0) ? { voidedDebt: sale.creditBalance } : {}),
       },
     });
     return this.findOne(actor, id);

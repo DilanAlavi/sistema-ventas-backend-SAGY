@@ -24,6 +24,7 @@ import {
 } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
+import { FilesService } from '../files/files.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateProductDto,
@@ -60,11 +61,13 @@ export class ProductsController {
     private readonly importer: ProductsImportService,
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly files: FilesService,
   ) {}
 
   @Get()
-  findAll(@Query() query: QueryProductsDto) {
-    return this.products.findAll(query);
+  async findAll(@Query() query: QueryProductsDto) {
+    const page = await this.products.findAll(query);
+    return { ...page, data: await this.files.withImages(page.data) };
   }
 
   /** Conteo por tipo de empaque (pantalla Empaques) */
@@ -133,8 +136,9 @@ export class ProductsController {
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.products.findOne(id);
+  async findOne(@Param('id', ParseUUIDPipe) id: string) {
+    const product = await this.products.findOne(id);
+    return (await this.files.withImages([product]))[0];
   }
 
   @Post()

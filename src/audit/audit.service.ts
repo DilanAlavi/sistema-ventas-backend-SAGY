@@ -3,7 +3,7 @@ import { Prisma, Role } from '@prisma/client';
 import { paginate } from '../common/dto/pagination.dto';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
 import { PrismaService } from '../prisma/prisma.service';
-import type { AuditActionType } from './audit-actions';
+import { ADMIN_ONLY_ACTIONS, type AuditActionType } from './audit-actions';
 import { QueryAuditLogsDto, QuerySessionsDto } from './dto/query-audit.dto';
 import { SessionsService } from './sessions.service';
 
@@ -77,6 +77,10 @@ export class AuditService {
   async findLogs(actor: AuthUser, q: QueryAuditLogsDto) {
     const where: Prisma.AuditLogWhereInput = {
       action: q.action,
+      NOT:
+        actor.role === Role.ADMIN
+          ? undefined
+          : { action: { in: ADMIN_ONLY_ACTIONS } },
       userId: q.userId,
       locationId:
         actor.role === Role.BRANCH_ADMIN ? actor.locationId : q.locationId,
