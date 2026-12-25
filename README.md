@@ -280,6 +280,21 @@ Venden: Admin (cualquier sede con zona de precios), Admin Sucursal y Vendedor (s
 - **Cuentas por cobrar**: `GET /receivables` (sede, búsqueda, vencidos), `GET /receivables/:customerId` (estado de cuenta),
   `GET /receivables/:customerId/pdf` y `GET /receivables/:customerId/payments/:id/pdf`. Admin, Admin Sucursal y Vendedor.
 
+## Reportes de ventas
+
+Admin (todas las sedes) y Admin Sucursal (solo la suya, pida lo que pida). Código en `src/reports`.
+
+- `GET /reports/sales?from=AAAA-MM-DD&to=AAAA-MM-DD&locationId=&sellerId=`: resumen, por día, por sucursal, por vendedor,
+  por categoría, por marca y por tipo de cliente. Días de Bolivia, hasta un año por consulta.
+- `GET /reports/sales/export?format=xlsx|pdf&section=all|summary|days|locations|sellers|products|types` (se audita: `REPORT_EXPORTED`).
+- `GET /reports/filters`: sucursales y vendedores para los filtros.
+- **Mismas reglas que Ventas del día**: neto = vendido − devuelto. Las anuladas no suman; la devolución resta el día en que se
+  hace, a la sede y al vendedor de la venta original.
+- Se agrupa en PostgreSQL (`GROUPING SETS`), en una sola transacción, para que todos los cuadros sumen lo mismo.
+- **PLUS**: `sales.plus_customer` guarda si el cliente estaba en Precios Plus al comprar. Las ventas anteriores a esa columna
+  aparecen en su tipo mayorista.
+- Categoría y marca son las que el producto tiene hoy.
+
 ## Módulo de Caja (arqueo)
 
 - Cada usuario que vende abre su **turno de caja** (`cash_sessions`) con el efectivo inicial.

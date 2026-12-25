@@ -465,6 +465,7 @@ export class SalesService {
           customerName: customer?.name ?? GENERIC_CUSTOMER,
           customerDocument: customer?.documentNumber ?? null,
           priceListName: list.name,
+          plusCustomer: !!plus,
           sellerId: actor.id,
           total: totalCents / 100,
           paid: paidCents / 100,

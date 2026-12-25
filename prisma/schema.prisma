@@ -641,6 +641,8 @@ model Sale {
   customerName         String        @map("customer_name")
   customerDocument     String?       @map("customer_document")
   priceListName        String        @map("price_list_name")
+  /// true si el cliente estaba en Precios Plus al comprar (reporte por tipo de cliente)
+  plusCustomer         Boolean       @default(false) @map("plus_customer")
   sellerId             String        @map("seller_id") @db.Uuid
   total                Decimal       @db.Decimal(12, 2)
   paid                 Decimal       @db.Decimal(12, 2)
