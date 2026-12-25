@@ -92,6 +92,28 @@ export class PurchaseDebtsService {
     );
   }
 
+  /** Lo que se debe en total (lo mismo que suma `debts`), calculado en la base */
+  async dueSummary() {
+    const [row] = await this.prisma.$queryRaw<
+      { total: Prisma.Decimal; purchases: number; suppliers: number }[]
+    >`
+      SELECT COALESCE(SUM(d."balance"), 0) AS "total",
+             COUNT(*)::int AS "purchases",
+             COUNT(DISTINCT d."supplier_id")::int AS "suppliers"
+      FROM (
+        SELECT p."supplier_id", p."total" - COALESCE((
+          SELECT SUM(x."amount")
+          FROM "supplier_payment_allocations" x
+          JOIN "supplier_payments" y ON y."id" = x."payment_id" AND y."cancelled_at" IS NULL
+          WHERE x."purchase_id" = p."id"
+        ), 0) AS "balance"
+        FROM "purchases" p
+        WHERE p."status" = 'RECEIVED' AND p."total" IS NOT NULL
+      ) d
+      WHERE d."balance" > 0`;
+    return { ...row, total: row.total.toFixed(2) };
+  }
+
   /** Total comprado (recibido), pagado y saldo de cada proveedor */
   async totals(supplierIds: string[]) {
     const rows = await this.prisma.$queryRaw<

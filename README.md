@@ -48,7 +48,7 @@ src/
   locations/           Sedes (centrales, sucursales, almacenes)
   audit/               Auditoría: sesiones (entrada/salida) y acciones
   company/             Información de la empresa
-  dashboard/           Resumen de la pantalla de inicio
+  dashboard/           Panel de inicio (un solo endpoint)
   common/              Decoradores, guards, filtros y utilidades compartidas
 ```
 
@@ -118,7 +118,7 @@ Todos bajo el prefijo `/api`.
 | GET | `/audit/sessions` | Entradas y salidas |
 | GET | `/audit/logs` | Historial de acciones |
 | GET / PUT | `/company` | Información de la empresa |
-| GET | `/dashboard/summary` | Resumen para el inicio |
+| GET | `/dashboard` | Panel de inicio según el rol (`?locationId=` solo para el Admin) |
 | GET | `/health` | Estado del servicio |
 
 ## Módulo de Productos
@@ -294,6 +294,21 @@ caja abierta. Admin, Admin Sucursal y Vendedor ven todas las de su sede (el Admi
   sola venta vigente (índice único); si esa venta se anula, se puede volver a convertir.
 - `GET /quotes` (estado, fechas, vendedor, sede, búsqueda), `POST /quotes`, `GET /quotes/:id`, `/:id/cart` (para la caja),
   `/:id/pdf`, `/:id/text` (resumen para WhatsApp), `POST /quotes/:id/cancel` (quien la hizo o un administrador).
+
+## Panel de inicio
+
+`GET /dashboard` devuelve todo el panel en una llamada, con las consultas en paralelo. Código en `src/dashboard`.
+
+| Rol | Qué recibe |
+|---|---|
+| Admin | Toda la empresa o la sucursal elegida, y lo que se debe a proveedores (siempre de toda la empresa) |
+| Admin Sucursal | Lo mismo de su sede, pida lo que pida, sin proveedores |
+| Vendedor | Solo lo suyo de hoy: ventas, productos, su caja y sus cotizaciones |
+| Inventario | Envíos por recibir, sin montos |
+
+- Los montos salen con las reglas de Reportes, Cobranza y Por pagar, para que cada número coincida con su pantalla.
+- Ayer y la semana pasada se comparan **hasta la misma hora** (`soFar`); `net` es el día completo.
+- Productos más vendidos: por monto neto. Conversión: de las cotizaciones hechas este mes, cuántas son venta.
 
 ## Reportes de ventas
 

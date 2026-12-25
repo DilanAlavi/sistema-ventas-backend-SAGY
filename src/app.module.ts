@@ -6,7 +6,7 @@ import { CashModule } from './cash/cash.module';
 import { CatalogsModule } from './catalogs/catalogs.module';
 import { CompanyModule } from './company/company.module';
 import { ProductsModule } from './products/products.module';
-import { DashboardController } from './dashboard/dashboard.controller';
+import { DashboardModule } from './dashboard/dashboard.module';
 import { HealthController } from './health.controller';
 import { FilesModule } from './files/files.module';
 import { InventoryModule } from './inventory/inventory.module';
@@ -39,8 +39,9 @@ import { UsersModule } from './users/users.module';
     QuotesModule,
     ReportsModule,
     PurchasesModule,
+    DashboardModule,
     FilesModule,
   ],
-  controllers: [HealthController, DashboardController],
+  controllers: [HealthController],
 })
 export class AppModule {}

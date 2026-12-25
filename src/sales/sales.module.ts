@@ -20,6 +20,6 @@ import { SalesService } from './sales.service';
     ReturnsService,
     CreditService,
   ],
-  exports: [SalePricingService],
+  exports: [SalePricingService, CreditService],
 })
 export class SalesModule {}
