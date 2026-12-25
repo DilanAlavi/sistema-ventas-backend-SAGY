@@ -43,5 +43,39 @@ export async function removeStock(
   return rows[0].quantity;
 }
 
+/**
+ * Suma o resta varios productos de una sede con dos consultas, sin importar cuántos
+ * sean. Bloquea siempre en el mismo orden. Si falta stock para restar, avisa con
+ * `shortage` (el primer producto que no alcanza). Devuelve el saldo de cada uno.
+ */
+export async function moveStock(
+  tx: Prisma.TransactionClient,
+  locationId: string,
+  deltas: Map<string, number>,
+  shortage: (productId: string) => string,
+): Promise<Map<string, number>> {
+  const ids = [...deltas.keys()].sort();
+  if (!ids.length) return new Map();
+  await tx.$executeRaw`
+    INSERT INTO "stock_levels" ("id", "product_id", "location_id", "quantity", "updated_at")
+    SELECT gen_random_uuid(), p, ${locationId}::uuid, 0, now()
+    FROM unnest(${ids}::uuid[]) AS p ORDER BY p
+    ON CONFLICT ("product_id", "location_id") DO NOTHING`;
+  const current = await tx.$queryRaw<{ id: string; quantity: number }[]>`
+    SELECT "product_id" AS "id", "quantity" FROM "stock_levels"
+    WHERE "location_id" = ${locationId}::uuid AND "product_id" = ANY(${ids}::uuid[])
+    ORDER BY "product_id" FOR UPDATE`;
+  const balances = new Map(
+    current.map((r) => [r.id, r.quantity + deltas.get(r.id)!]),
+  );
+  for (const [id, balance] of balances)
+    if (balance < 0) throw new BadRequestException(shortage(id));
+  await tx.$executeRaw`
+    UPDATE "stock_levels" s SET "quantity" = v.q, "updated_at" = now()
+    FROM unnest(${ids}::uuid[], ${ids.map((id) => balances.get(id)!)}::int[]) AS v(p, q)
+    WHERE s."location_id" = ${locationId}::uuid AND s."product_id" = v.p`;
+  return balances;
+}
+
 /** Opciones para transacciones interactivas (la base está lejos: damos margen) */
 export const TX_OPTIONS = { maxWait: 15_000, timeout: 60_000 };

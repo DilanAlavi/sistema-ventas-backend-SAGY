@@ -295,6 +295,30 @@ Admin (todas las sedes) y Admin Sucursal (solo la suya, pida lo que pida). Códi
   aparecen en su tipo mayorista.
 - Categoría y marca son las que el producto tiene hoy.
 
+## Compras y proveedores
+
+Código en `src/purchases` y `src/files`. **Admin**: todo. **Inventario**: proveedores, y registrar y recibir compras de su sede,
+sin ver costos ni montos (la API no los envía). Admin Sucursal y Vendedor no entran.
+
+- **Compra** (`COM-000001`): PEDIDA (`ORDERED`) → RECIBIDA (`RECEIVED`) o ANULADA (`CANCELLED`). El stock entra solo al recibir, con
+  lo que realmente llegó, y el total se recalcula con eso. `total = null` significa que faltan costos.
+- **Anular** una recibida (solo Admin) saca el stock con un movimiento `PURCHASE_CANCEL`; si ya se vendió, no se puede. Con pagos
+  vigentes, primero se anulan los pagos.
+- **Pagos** (`PAG-000001`): a una compra o repartidos desde la deuda más antigua (`supplier_payment_allocations`). No se editan ni se
+  borran (trigger): se anulan con motivo. No mueven la caja de ventas.
+- **Deuda** = compras recibidas − pagos vigentes. Se calcula siempre, no se guarda. Un pedido que no llegó no es deuda.
+- **Costo del producto**: `POST /purchases/:id/product-costs` actualiza el costo de cada presentación en proporción a sus unidades y
+  lo deja en el historial de precios. `GET` muestra costo anterior y nuevo.
+- Orden de bloqueos: proveedor → compra → stock.
+
+### Fotos y documentos (Supabase Storage)
+
+- Buckets **privados** `product-images` y `purchase-files`: los crea la migración `20261227000000_purchases`.
+- Variables `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` (solo en el servidor). Sin ellas todo funciona, pero sin fotos.
+- El navegador comprime (máx. 1200 px, menos de 300 KB) y sube a `POST /files`; la API comprueba el tipo real y el tamaño (PDF hasta
+  3 MB) y entrega direcciones firmadas que vencen.
+- Tabla `files`: borrar solo oculta (`deleted_at`). La factura la ven el Admin y quien la subió, porque muestra costos.
+
 ## Módulo de Caja (arqueo)
 
 - Cada usuario que vende abre su **turno de caja** (`cash_sessions`) con el efectivo inicial.

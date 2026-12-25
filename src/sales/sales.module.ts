@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { CashModule } from '../cash/cash.module';
+import { FilesModule } from '../files/files.module';
 import { PricesModule } from '../prices/prices.module';
 import { CreditService } from './credit.service';
 import { CustomersService } from './customers.service';
@@ -9,7 +10,7 @@ import { ReturnsService } from './returns.service';
 import { SalesService } from './sales.service';
 
 @Module({
-  imports: [PricesModule, CashModule],
+  imports: [PricesModule, CashModule, FilesModule],
   controllers: [CustomersController, SalesController, ReceivablesController],
   providers: [CustomersService, SalesService, ReturnsService, CreditService],
 })

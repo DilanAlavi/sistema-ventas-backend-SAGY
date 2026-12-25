@@ -20,6 +20,7 @@ import {
 } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import type { AuthUser, RequestContext } from '../common/types/auth-user';
+import { FilesService } from '../files/files.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from './customers.service';
 import {
@@ -95,6 +96,7 @@ export class SalesController {
     private readonly sales: SalesService,
     private readonly returns: ReturnsService,
     private readonly prisma: PrismaService,
+    private readonly files: FilesService,
   ) {}
 
   @Get('locations')
@@ -104,8 +106,9 @@ export class SalesController {
 
   /** Buscador de productos de la caja (con precios de todos los tipos de cliente) */
   @Get('catalog')
-  catalog(@CurrentUser() user: AuthUser, @Query() q: CatalogQueryDto) {
-    return this.sales.catalog(user, q);
+  async catalog(@CurrentUser() user: AuthUser, @Query() q: CatalogQueryDto) {
+    const result = await this.sales.catalog(user, q);
+    return { ...result, items: await this.files.withImages(result.items) };
   }
 
   @Get('default-list')

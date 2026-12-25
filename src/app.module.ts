@@ -8,9 +8,11 @@ import { CompanyModule } from './company/company.module';
 import { ProductsModule } from './products/products.module';
 import { DashboardController } from './dashboard/dashboard.controller';
 import { HealthController } from './health.controller';
+import { FilesModule } from './files/files.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { LocationsModule } from './locations/locations.module';
 import { PricesModule } from './prices/prices.module';
+import { PurchasesModule } from './purchases/purchases.module';
 import { ReportsModule } from './reports/reports.module';
 import { SalesModule } from './sales/sales.module';
 import { SettingsModule } from './settings/settings.module';
@@ -34,6 +36,8 @@ import { UsersModule } from './users/users.module';
     CashModule,
     SalesModule,
     ReportsModule,
+    PurchasesModule,
+    FilesModule,
   ],
   controllers: [HealthController, DashboardController],
 })
