@@ -42,6 +42,12 @@ const userSelect = {
   lastName: true,
 } as const;
 
+const HAS_RETURNS =
+  'La venta ya tiene devoluciones: no se puede anular. Devuelve lo que falta.';
+
+const sumTotals = (rows: { total: Prisma.Decimal }[]) =>
+  rows.reduce((s, r) => s.plus(r.total), new Prisma.Decimal(0)).toFixed(2);
+
 /** Rango de un día en hora de Bolivia (UTC-4) */
 function boliviaDay(date?: string) {
   const day =
@@ -52,6 +58,37 @@ function boliviaDay(date?: string) {
     lte: new Date(`${day}T23:59:59.999-04:00`),
   };
 }
+
+const MANAGERS: Role[] = [Role.ADMIN, Role.BRANCH_ADMIN];
+
+const saleInclude = {
+  items: {
+    orderBy: { productCode: 'asc' },
+    include: { returnItems: { select: { quantity: true } } },
+  },
+  location: { select: { id: true, code: true, name: true, type: true } },
+  seller: { select: userSelect },
+  cancelledBy: { select: userSelect },
+  returns: {
+    orderBy: { number: 'asc' },
+    include: {
+      user: { select: userSelect },
+      cashSession: { select: { number: true } },
+      items: {
+        include: {
+          saleItem: {
+            select: {
+              productCode: true,
+              productName: true,
+              presentationName: true,
+              units: true,
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.SaleInclude;
 
 @Injectable()
 export class SalesService {
@@ -462,36 +499,60 @@ export class SalesService {
         items: lines.length,
       },
     });
-    return this.findOne(actor, sale.id);
+    return this.present(actor, sale.id);
   }
 
   // ───────────────────────────── Consultas ─────────────────────────────
 
   async findOne(actor: AuthUser, id: string) {
-    const sale = await this.prisma.sale.findUnique({
-      where: { id },
-      include: {
-        items: { orderBy: { productCode: 'asc' } },
-        location: { select: { id: true, code: true, name: true, type: true } },
-        seller: { select: userSelect },
-        cancelledBy: { select: userSelect },
-      },
-    });
-    if (!sale) throw new NotFoundException('Venta no encontrada');
+    const sale = await this.present(actor, id);
     if (actor.role !== Role.ADMIN && sale.locationId !== actor.locationId) {
       throw new NotFoundException('Venta no encontrada');
     }
+    // El vendedor solo ve sus propias ventas del día
+    if (!MANAGERS.includes(actor.role)) {
+      const today = boliviaDay();
+      if (
+        sale.sellerId !== actor.id ||
+        sale.createdAt < today.gte ||
+        sale.createdAt > today.lte
+      ) {
+        throw new NotFoundException('Venta no encontrada');
+      }
+    }
+    return sale;
+  }
+
+  /** Venta con lo devuelto y lo que el usuario puede hacer con ella */
+  private async present(actor: AuthUser, id: string) {
+    const sale = await this.prisma.sale.findUnique({
+      where: { id },
+      include: saleInclude,
+    });
+    if (!sale) throw new NotFoundException('Venta no encontrada');
+    const items = sale.items.map(({ returnItems, ...item }) => ({
+      ...item,
+      returnedQuantity: returnItems.reduce((s, r) => s + r.quantity, 0),
+    }));
+    const manages =
+      sale.status === SaleStatus.COMPLETED &&
+      (actor.role === Role.ADMIN ||
+        (actor.role === Role.BRANCH_ADMIN &&
+          sale.locationId === actor.locationId));
     return {
       ...sale,
-      canCancel:
-        sale.status === SaleStatus.COMPLETED &&
-        (actor.role === Role.ADMIN ||
-          (actor.role === Role.BRANCH_ADMIN &&
-            sale.locationId === actor.locationId)),
+      items,
+      returnedTotal: sumTotals(sale.returns),
+      // Con devoluciones ya no se anula: se devuelve lo que falta
+      canCancel: manages && sale.returns.length === 0,
+      canReturn: manages && items.some((i) => i.returnedQuantity < i.quantity),
     };
   }
 
   async findAll(actor: AuthUser, q: QuerySalesDto) {
+    // El vendedor solo ve sus ventas de hoy, pida lo que pida en los filtros
+    const ownOnly = !MANAGERS.includes(actor.role);
+    if (ownOnly) q = { ...q, date: undefined, from: undefined, to: undefined };
     const range =
       q.from || q.to
         ? {
@@ -502,7 +563,7 @@ export class SalesService {
     const where: Prisma.SaleWhereInput = {
       createdAt: range,
       locationId: actor.role === Role.ADMIN ? q.locationId : actor.locationId,
-      sellerId: q.sellerId,
+      sellerId: ownOnly ? actor.id : q.sellerId,
       status: q.status,
     };
     if (q.search) {
@@ -514,37 +575,73 @@ export class SalesService {
       ];
     }
     const completedWhere = { ...where, status: SaleStatus.COMPLETED };
+    // Las devoluciones restan el día en que se hacen (igual que en la caja),
+    // aunque la venta sea de otro día: así un día ya cerrado no cambia
+    const saleWhere = { ...where, createdAt: undefined, status: undefined };
 
-    const [data, total, completed, cancelled, bySeller] = await Promise.all([
-      this.prisma.sale.findMany({
-        where,
-        include: {
-          location: { select: { id: true, name: true } },
-          seller: { select: userSelect },
-          _count: { select: { items: true } },
+    const [rows, total, completed, cancelled, bySeller, returns] =
+      await Promise.all([
+        this.prisma.sale.findMany({
+          where,
+          include: {
+            location: { select: { id: true, name: true } },
+            seller: { select: userSelect },
+            _count: { select: { items: true } },
+            returns: { select: { total: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+        }),
+        this.prisma.sale.count({ where }),
+        this.prisma.sale.aggregate({
+          where: completedWhere,
+          _sum: { total: true },
+          _count: true,
+        }),
+        this.prisma.sale.count({
+          where: { ...where, status: SaleStatus.CANCELLED },
+        }),
+        this.prisma.sale.groupBy({
+          by: ['sellerId'],
+          where: completedWhere,
+          _sum: { total: true },
+          _count: { _all: true },
+        }),
+        this.prisma.saleReturn.findMany({
+          where: { createdAt: range, sale: saleWhere },
+          select: { total: true, sale: { select: { sellerId: true } } },
+        }),
+      ]);
+    const data = rows.map(({ returns: made, ...s }) => ({
+      ...s,
+      returnedTotal: sumTotals(made),
+    }));
+    const soldTotal = completed._sum.total ?? new Prisma.Decimal(0);
+    const returnsTotal = sumTotals(returns);
+
+    // Neto por vendedor: la devolución resta a quien hizo la venta
+    const perSeller = new Map(
+      bySeller.map((s) => [
+        s.sellerId,
+        {
+          count: s._count._all,
+          total: s._sum.total ?? new Prisma.Decimal(0),
         },
-        orderBy: { createdAt: 'desc' },
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
-      }),
-      this.prisma.sale.count({ where }),
-      this.prisma.sale.aggregate({
-        where: completedWhere,
-        _sum: { total: true },
-        _count: true,
-      }),
-      this.prisma.sale.count({
-        where: { ...where, status: SaleStatus.CANCELLED },
-      }),
-      this.prisma.sale.groupBy({
-        by: ['sellerId'],
-        where: completedWhere,
-        _sum: { total: true },
-        _count: { _all: true },
-      }),
-    ]);
+      ]),
+    );
+    for (const r of returns) {
+      const prev = perSeller.get(r.sale.sellerId) ?? {
+        count: 0,
+        total: new Prisma.Decimal(0),
+      };
+      perSeller.set(r.sale.sellerId, {
+        ...prev,
+        total: prev.total.minus(r.total),
+      });
+    }
     const sellers = await this.prisma.user.findMany({
-      where: { id: { in: bySeller.map((s) => s.sellerId) } },
+      where: { id: { in: [...perSeller.keys()] } },
       select: userSelect,
     });
     const sellerMap = new Map(sellers.map((s) => [s.id, s]));
@@ -553,15 +650,17 @@ export class SalesService {
       ...paginate(data, total, q),
       summary: {
         completedCount: completed._count,
-        completedTotal: (completed._sum.total ?? new Prisma.Decimal(0)).toFixed(
-          2,
-        ),
+        completedTotal: soldTotal.toFixed(2),
+        returnsCount: returns.length,
+        returnsTotal,
+        /** Vendido menos devuelto */
+        netTotal: soldTotal.minus(returnsTotal).toFixed(2),
         cancelledCount: cancelled,
-        bySeller: bySeller
-          .map((s) => ({
-            seller: sellerMap.get(s.sellerId),
-            count: s._count._all,
-            total: (s._sum.total ?? new Prisma.Decimal(0)).toFixed(2),
+        bySeller: [...perSeller]
+          .map(([sellerId, s]) => ({
+            seller: sellerMap.get(sellerId),
+            count: s.count,
+            total: s.total.toFixed(2),
           }))
           .sort((a, b) => Number(b.total) - Number(a.total)),
       },
@@ -579,6 +678,7 @@ export class SalesService {
     const sale = await this.findOne(actor, id);
     if (sale.status === SaleStatus.CANCELLED)
       throw new ConflictException('La venta ya está anulada');
+    if (sale.returns.length) throw new ConflictException(HAS_RETURNS);
     if (!sale.canCancel) {
       throw new ForbiddenException(
         'Solo el Administrador o el Admin Sucursal de la sede pueden anular ventas',
@@ -586,6 +686,10 @@ export class SalesService {
     }
 
     const refundedFrom = await this.prisma.$transaction(async (tx) => {
+      // Bloquea la venta: no se anula y se devuelve a la vez
+      await tx.$queryRaw`SELECT "id" FROM "sales" WHERE "id" = ${id}::uuid FOR UPDATE`;
+      if (await tx.saleReturn.count({ where: { saleId: id } }))
+        throw new ConflictException(HAS_RETURNS);
       const refund = await this.cash.refundCancelledSale(
         tx,
         actor,

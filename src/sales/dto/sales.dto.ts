@@ -137,6 +137,32 @@ export class CancelSaleDto {
   reason: string;
 }
 
+export class SaleReturnItemDto {
+  /** Línea de la venta: se devuelve en la misma presentación en que se vendió */
+  @IsUUID()
+  saleItemId: string;
+
+  @IsInt({ message: 'La cantidad debe ser un número entero' })
+  @Min(1, { message: 'La cantidad debe ser mayor a 0' })
+  @Max(100_000)
+  quantity: number;
+}
+
+export class CreateSaleReturnDto {
+  @TrimUpper()
+  @IsString({ message: 'Indica el motivo de la devolución' })
+  @IsNotEmpty({ message: 'Indica el motivo de la devolución' })
+  @MaxLength(250)
+  reason: string;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Elige al menos un producto para devolver' })
+  @ArrayMaxSize(300)
+  @ValidateNested({ each: true })
+  @Type(() => SaleReturnItemDto)
+  items: SaleReturnItemDto[];
+}
+
 export class QuerySalesDto extends PaginationDto {
   /** Día (YYYY-MM-DD, hora de Bolivia). Si no se envía: hoy */
   @IsOptional()

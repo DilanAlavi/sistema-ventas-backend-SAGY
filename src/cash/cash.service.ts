@@ -110,11 +110,41 @@ export class CashService {
     },
     label: string,
   ) {
+    const { session, isSaleSession } = await this.refundSession(
+      tx,
+      actor,
+      sale,
+    );
+    if (isSaleSession || cents(sale.total) === 0) return;
+    await this.addRefund(tx, actor, {
+      sessionId: session.id,
+      saleId: sale.id,
+      amount: sale.total,
+      reason: `${label} ANULADA`,
+    });
+    return cashNumber(session.number);
+  }
+
+  /**
+   * Caja de donde sale el efectivo que se devuelve: la del turno de la venta si
+   * sigue abierta; si ya cerró, la caja abierta de quien hace la operación.
+   */
+  async refundSession(
+    tx: Prisma.TransactionClient,
+    actor: AuthUser,
+    sale: {
+      cashSessionId: string | null;
+      location: { id: string; name: string };
+    },
+  ) {
     if (sale.cashSessionId) {
-      const [own] = await tx.$queryRaw<{ status: string }[]>`
-        SELECT "status"::text AS "status" FROM "cash_sessions"
+      const [own] = await tx.$queryRaw<
+        { id: string; number: number; status: string }[]
+      >`
+        SELECT "id", "number", "status"::text AS "status" FROM "cash_sessions"
         WHERE "id" = ${sale.cashSessionId}::uuid FOR UPDATE`;
-      if (own?.status === CashSessionStatus.OPEN) return;
+      if (own?.status === CashSessionStatus.OPEN)
+        return { session: own, isSaleSession: true };
     }
     const session = await this.requireOpen(
       tx,
@@ -122,18 +152,29 @@ export class CashService {
       sale.location,
       'La caja de esa venta ya se cerró. Abre tu caja: el efectivo devuelto saldrá de ella.',
     );
-    if (cents(sale.total) === 0) return;
-    await tx.cashMovement.create({
+    return { session, isSaleSession: false };
+  }
+
+  addRefund(
+    tx: Prisma.TransactionClient,
+    actor: AuthUser,
+    refund: {
+      sessionId: string;
+      saleId: string;
+      amount: Prisma.Decimal | number;
+      reason: string;
+    },
+  ) {
+    return tx.cashMovement.create({
       data: {
-        cashSessionId: session.id,
+        cashSessionId: refund.sessionId,
         type: CashMovementType.REFUND,
-        amount: sale.total,
-        reason: `${label} ANULADA`,
+        amount: refund.amount,
+        reason: refund.reason,
         userId: actor.id,
-        saleId: sale.id,
+        saleId: refund.saleId,
       },
     });
-    return cashNumber(session.number);
   }
 
   private async lockOpen(db: Db, userId: string) {

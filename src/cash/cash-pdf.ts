@@ -1,8 +1,15 @@
 import PDFDocument from 'pdfkit';
 import { cashNumber } from './cash-math';
+import {
+  type Amount,
+  type PdfCompany,
+  PDF_BLUE as blue,
+  dateTime,
+  drawHeader,
+  money,
+} from '../common/pdf';
 import type { CashSummary } from './cash.service';
 
-type Amount = { toString(): string };
 type Person = { firstName: string; lastName: string };
 
 interface PdfCashSession {
@@ -29,13 +36,6 @@ interface PdfCashSession {
   }[];
 }
 
-interface PdfCompany {
-  name: string;
-  address: string | null;
-  phone: string | null;
-  logo: string | null;
-}
-
 const MOVEMENT_LABELS: Record<string, string> = {
   INCOME: 'Entrada',
   WITHDRAWAL: 'Retiro',
@@ -43,23 +43,6 @@ const MOVEMENT_LABELS: Record<string, string> = {
   CREDIT_PAYMENT: 'Cobro de crédito',
 };
 const OUTGOING = ['WITHDRAWAL', 'REFUND'];
-
-const money = (v: Amount) =>
-  Number(v.toString()).toLocaleString('es-BO', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-
-const dateTime = (d: Date) =>
-  new Intl.DateTimeFormat('es-BO', {
-    timeZone: 'America/La_Paz',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(d);
 
 const name = (p: Person) => `${p.firstName} ${p.lastName}`;
 
@@ -83,53 +66,14 @@ export function buildCashPdf(
     const right = doc.page.width - 40;
     const width = right - left;
     const bottom = doc.page.height - 60;
-    const blue = '#1e3a8a';
     const closed = session.status === 'CLOSED';
     const s = session.summary;
 
-    // ─── Encabezado ───
-    let x = left;
-    if (company.logo) {
-      try {
-        const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(company.logo);
-        if (m) {
-          doc.image(Buffer.from(m[2], 'base64'), left, 40, { fit: [56, 56] });
-          x = left + 66;
-        }
-      } catch {
-        /* logo no compatible: se omite */
-      }
-    }
-    doc
-      .fillColor(blue)
-      .font('Helvetica-Bold')
-      .fontSize(16)
-      .text(company.name, x, 42, { width: 260 });
-    doc.fillColor('#444').font('Helvetica').fontSize(9);
-    if (company.address)
-      doc.text(company.address, x, doc.y + 2, { width: 260 });
-    if (company.phone)
-      doc.text(`Tel.: ${company.phone}`, x, doc.y + 1, { width: 260 });
-    const headRight = { width: 220, align: 'right' as const };
-    doc
-      .fillColor(blue)
-      .font('Helvetica-Bold')
-      .fontSize(15)
-      .text(
-        closed ? 'CIERRE DE CAJA' : 'CAJA ABIERTA (PARCIAL)',
-        right - 220,
-        42,
-        headRight,
-      );
-    doc
-      .fillColor('#111')
-      .fontSize(12)
-      .text(cashNumber(session.number), right - 220, doc.y + 2, headRight);
-    doc
-      .font('Helvetica')
-      .fontSize(9)
-      .fillColor('#444')
-      .text(session.location.name, right - 220, doc.y + 2, headRight);
+    drawHeader(doc, company, {
+      title: closed ? 'CIERRE DE CAJA' : 'CAJA ABIERTA (PARCIAL)',
+      number: cashNumber(session.number),
+      subtitle: session.location.name,
+    });
 
     // ─── Datos del turno ───
     let y = 118;

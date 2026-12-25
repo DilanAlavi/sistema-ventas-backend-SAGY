@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -25,10 +26,13 @@ import {
   CatalogQueryDto,
   CreateCustomerDto,
   CreateSaleDto,
+  CreateSaleReturnDto,
   QueryCustomersDto,
   QuerySalesDto,
   UpdateCustomerDto,
 } from './dto/sales.dto';
+import { ReturnsService, returnNumber } from './returns.service';
+import { buildReturnPdf } from './return-pdf';
 import { buildSalePdf } from './sale-pdf';
 import { SalesService, saleNumber } from './sales.service';
 
@@ -39,7 +43,7 @@ const SELLERS = [Role.ADMIN, Role.BRANCH_ADMIN, Role.SELLER];
 export class CustomersController {
   constructor(private readonly customers: CustomersService) {}
 
-  /** Por ahora todos pueden ver y crear clientes */
+  /** Todos ven y crean clientes; solo los administradores asignan tipos mayoristas */
   @Get()
   findAll(@Query() q: QueryCustomersDto) {
     return this.customers.findAll(q);
@@ -70,6 +74,7 @@ export class CustomersController {
 export class SalesController {
   constructor(
     private readonly sales: SalesService,
+    private readonly returns: ReturnsService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -146,5 +151,45 @@ export class SalesController {
     @ReqContext() ctx: RequestContext,
   ) {
     return this.sales.cancel(user, id, dto, ctx);
+  }
+
+  /** Devolver parte de una venta */
+  @Post(':id/returns')
+  @Roles(Role.ADMIN, Role.BRANCH_ADMIN)
+  createReturn(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateSaleReturnDto,
+    @ReqContext() ctx: RequestContext,
+  ) {
+    return this.returns.create(user, id, dto, ctx);
+  }
+
+  /** Comprobante de devolución en PDF */
+  @Get(':id/returns/:returnId/pdf')
+  async returnPdf(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('returnId', ParseUUIDPipe) returnId: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const [sale, company] = await Promise.all([
+      this.sales.findOne(user, id),
+      this.prisma.company.findUnique({ where: { id: 1 } }),
+    ]);
+    const ret = sale.returns.find((r) => r.id === returnId);
+    if (!ret) throw new NotFoundException('Devolución no encontrada');
+    const buffer = await buildReturnPdf(sale, ret, {
+      name: company?.name ?? 'SAGY',
+      address: company?.address ?? null,
+      phone: company?.phone ?? null,
+      logo: company?.logo ?? null,
+    });
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="devolucion-${returnNumber(ret.number)}.pdf"`,
+      'Access-Control-Expose-Headers': 'Content-Disposition',
+    });
+    return new StreamableFile(buffer);
   }
 }

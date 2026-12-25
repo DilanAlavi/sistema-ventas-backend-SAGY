@@ -241,14 +241,24 @@ Lógica de cálculo: `src/prices/pricing.ts` (la misma en el frontend: `src/lib/
 ## Módulo de Ventas
 
 - **Clientes** (`/customers`): nombre, CI/NIT, celular y **tipo de cliente** (lista de precios).
-  Por ahora todos los usuarios pueden crearlos y editarlos; solo el Admin los desactiva.
+  Todos pueden crearlos y editar sus datos, pero solo Admin y Admin Sucursal asignan tipos mayoristas (o con
+  respaldo mayorista) o cambian el tipo de un cliente. Solo el Admin los desactiva.
 - **Nueva venta** (`POST /sales`): sin cliente → **CLIENTE GENERAL** con el primer tipo minorista (MENOR 1).
   El backend **recalcula todos los precios** (zona de la sede + tipo de cliente + presentación) y valida:
   sin precio = no se vende; "al mayor solo cerrados"; venta de N en N; el monto recibido alcanza el total.
   Pago en **efectivo** con cálculo de **cambio**. El vendedor no puede cambiar precios ni hacer descuentos.
 - **Nota de venta en PDF** (`GET /sales/:id/pdf`), tamaño carta; si se anula, sale marcada "ANULADA".
-- **Ventas del día** (`GET /sales?date=YYYY-MM-DD`): total, cantidad, anuladas y total por vendedor.
+- **Ventas del día** (`GET /sales?date=YYYY-MM-DD`): vendido, devuelto, neto, anuladas y neto por vendedor.
+  El **Vendedor** solo ve sus propias ventas de hoy (también en el detalle y el PDF).
 - **Anular** (`POST /sales/:id/cancel`, con motivo): Admin o Admin Sucursal de la sede.
+- **Devolución parcial** (`POST /sales/:id/returns`, con motivo): Admin o Admin Sucursal de la sede.
+  - La venta original no cambia; se crea `sale_returns` + `sale_return_items` (inmutables), numerados `DEV-000001`.
+  - Se devuelve por línea de la venta: misma presentación y **precio al que se vendió**, hasta lo que falte devolver.
+  - El efectivo sale de la caja del turno de la venta si sigue abierta; si ya cerró, de la caja abierta de quien devuelve.
+  - Si `deductStockOnSale` está activo (o esa venta había descontado stock), entra stock con un movimiento `RETURN`.
+  - En los reportes resta el **día en que se devuelve**, no el día de la venta.
+  - Una venta con devoluciones ya no se anula: se devuelve lo que falta.
+  - Comprobante: `GET /sales/:id/returns/:returnId/pdf`.
 - **Stock**: la configuración `deductStockOnSale` (apagada por defecto) decide si cada venta descuenta stock.
   Se enciende desde Ventas del día (solo Admin) cuando el inventario real esté confirmado.
 - Los ítems de una venta son inmutables (trigger); la venta se anula, no se edita.
